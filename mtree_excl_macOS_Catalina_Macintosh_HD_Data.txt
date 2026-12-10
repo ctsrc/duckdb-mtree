@@ -1,0 +1,4 @@
+./.DocumentRevisions-V100
+./.Spotlight-V100
+./.TemporaryItems
+./.fseventsd
