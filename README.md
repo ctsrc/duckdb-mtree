@@ -129,3 +129,85 @@ Error: Catalog Error: Table with name "mtree_entries" already exists!
 Caused by:
     Error code 1: Unknown error code
 ```
+
+## Read-only system volume and user data volume on macOS
+
+Here are a couple of commands that show a bit more what I was referring
+to earlier when I referenced "read-only system volume" and "user data volume"
+on macOS.
+
+The commands were executed on an *Apple MacBook Pro (13-inch, Mid 2012)*
+running macOS Catalina version 10.15.8.
+
+```zsh
+diskutil list
+```
+
+```text
+/dev/disk0 (internal, physical):
+   #:                       TYPE NAME                    SIZE       IDENTIFIER
+   0:      GUID_partition_scheme                        *500.1 GB   disk0
+   1:                        EFI EFI                     209.7 MB   disk0s1
+   2:                 Apple_APFS Container disk1         499.9 GB   disk0s2
+
+/dev/disk1 (synthesized):
+   #:                       TYPE NAME                    SIZE       IDENTIFIER
+   0:      APFS Container Scheme -                      +499.9 GB   disk1
+                                 Physical Store disk0s2
+   1:                APFS Volume Macintosh HD - Data     15.1 GB    disk1s1
+   2:                APFS Volume Preboot                 25.4 MB    disk1s2
+   3:                APFS Volume Recovery                526.7 MB   disk1s3
+   4:                APFS Volume VM                      8.6 GB     disk1s4
+   5:                APFS Volume Macintosh HD            11.2 GB    disk1s5
+```
+
+```zsh
+df /
+```
+
+```text
+/dev/disk1s5  976363488 21958120 906777656     3%  488417 4881329023    0%   /
+```
+
+```zsh
+df /System/Volumes/
+```
+
+```text
+Filesystem   512-blocks     Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk1s5  976363488 21958120 906777656     3%  488417 4881329023    0%   /
+```
+
+```zsh
+df /System/Volumes/Data/
+```
+
+```text
+Filesystem   512-blocks     Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk1s1  976363488 29457320 906774968     4%  225336 4881592104    0%   /System/Volumes/Data
+```
+
+```zsh
+df -h
+```
+
+```text
+Filesystem      Size   Used  Avail Capacity iused      ifree %iused  Mounted on
+/dev/disk1s5   466Gi   10Gi  432Gi     3%  488417 4881329023    0%   /
+devfs          194Ki  194Ki    0Bi   100%     680          0  100%   /dev
+/dev/disk1s1   466Gi   14Gi  432Gi     4%  225337 4881592103    0%   /System/Volumes/Data
+/dev/disk1s4   466Gi  8.0Gi  432Gi     2%       2 4881817438    0%   /private/var/vm
+map auto_home    0Bi    0Bi    0Bi   100%       0          0  100%   /System/Volumes/Data/home
+```
+
+```zsh
+mount
+```
+
+```text
+/dev/disk1s5 on / (apfs, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+/dev/disk1s1 on /System/Volumes/Data (apfs, local, journaled, nobrowse)
+/dev/disk1s4 on /private/var/vm (apfs, local, journaled, nobrowse)
+map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+```
