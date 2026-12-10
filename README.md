@@ -90,3 +90,42 @@ duckdb-mtree \
   mtree_out/macintosh_hd_data.txt \
   mtree_duckdb/macintosh_hd_data.duckdb
 ```
+
+## Run on sample data
+
+Sample mtree reports are provided in directory `testdata/mtree_out/`.
+
+You can do a test run on those for experimentation. For example,
+using the mtree report `testdata/mtree_out/a.txt`:
+
+```zsh
+cargo run --release -- \
+  testdata/mtree_out/a.txt \
+  testdata/mtree_duckdb/a.duckdb \
+  testdata/mtree_duckdb/a_staged.parquet
+```
+
+Expected stdout terminal output:
+
+```text
+loaded 17 entries, 21 non-entry lines
+```
+
+This will create the DuckDB database file
+`testdata/mtree_duckdb/a.duckdb`.
+
+Note that by design, `duckdb-mtree` does not let you append/update
+a DuckDB database file that already contains imported mtree data.
+Either delete the previous file first before running again, or use
+some naming scheme of your own choosing that picks unique output
+files each run.
+
+An error message will be printed if you attempt to append/update
+a DuckDB database file containing the table we import mtree data into:
+
+```text
+Error: Catalog Error: Table with name "mtree_entries" already exists!
+
+Caused by:
+    Error code 1: Unknown error code
+```
