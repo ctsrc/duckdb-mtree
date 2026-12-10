@@ -1,5 +1,7 @@
 # `duckdb-mtree`
 
+[![Crates.io](https://img.shields.io/crates/v/duckdb-mtree.svg)](https://crates.io/crates/duckdb-mtree)
+
 Load an mtree(8) report losslessly into a DuckDB database.
 
 Developed on macOS Catalina version 10.15.8 using
