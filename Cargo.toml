@@ -3,7 +3,7 @@ name = "duckdb-mtree"
 description = "Load an mtree(8) report losslessly into a DuckDB database"
 license = "ISC"
 repository = "https://github.com/ctsrc/duckdb-mtree"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
