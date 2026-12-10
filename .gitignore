@@ -1,2 +1,3 @@
 /target
 /mtree_staged.parquet
+.DS_Store
