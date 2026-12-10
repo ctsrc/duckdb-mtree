@@ -1,0 +1,106 @@
+#	   user: erikn
+#	machine: C1MK2PE0DTY3.local
+#	   tree: /Users/erikn/src/duckdb-mtree/testdata/b
+#	   date: Fri Dec 11 00:11:26 2026
+
+# .
+/set type=file uid=501 gname=staff gid=20 mode=0755 nlink=1 flags=none xattrsdigest=none acldigest=none
+.               type=dir nlink=5 size=160 time=1796943917.377061040 \
+                btime=1796932661.941504188 ctime=1796943917.377061040 \
+                ptime=1796932661.941504188 inode=335455
+
+# ./f
+/set type=file uid=501 gname=staff gid=20 mode=0644 nlink=1 flags=none xattrsdigest=none acldigest=none
+f               type=dir mode=0755 nlink=5 size=160 \
+                time=1796944210.205251585 btime=1796932661.941675826 \
+                ctime=1796944210.205251585 ptime=1796932661.941675826 \
+                inode=335458
+    i           size=78 time=1796933200.834850915 cksum=2326631070 \
+                md5digest=69cb7685ad30698870f7035f796f587c \
+                sha1digest=828c5156df2657ed192e372e406bae49f1c4540e \
+                ripemd160digest=7c61c478a02b7c4c4475b176324e4535abb83a8c \
+                btime=1796932661.987866568 atime=1796933227.957551773 \
+                ctime=1796933200.834850915 ptime=1796932661.987866568 \
+                inode=335480
+    \360\237\215\224 \
+                size=87 time=1796933201.432470862 cksum=1118824308 \
+                md5digest=29bf700f7075eefe139b553c20c52578 \
+                sha1digest=8f07b806a13bd83e6a20c14c18014ed6f36c1ef8 \
+                ripemd160digest=0ee48b5a716eff5519540026871a86b05fcbae5c \
+                btime=1796932661.987588458 atime=1796944185.531500030 \
+                ctime=1796944166.648645742 ptime=1796932661.987588458 \
+                inode=335478
+    \360\237\223\237 \
+                size=81 time=1796933202.028018873 cksum=2939627853 \
+                md5digest=eb119fae45a668f4522925d335fb7be1 \
+                sha1digest=9739e0e32e906f981bda7fbc45617a309b06f65a \
+                ripemd160digest=00f86976af79291706d47e600a9d44d196300ad8 \
+                btime=1796932661.987672920 atime=1796944218.290087035 \
+                ctime=1796944210.205251363 ptime=1796932661.987672920 \
+                inode=335479
+# ./f
+..
+
+
+# ./\342\210\2322
+\342\210\2322   type=dir mode=0755 nlink=5 size=160 \
+                time=1796932661.987285206 btime=1796932661.941563188 \
+                ctime=1796943849.574115490 ptime=1796932661.941563188 \
+                inode=335456
+    g           size=61 time=1796933203.046729407 cksum=134126601 \
+                md5digest=700c6c2bda3bb09ac3df6728f8c807e7 \
+                sha1digest=87c0fd482b2476c9db370f2cc1095f3cfc4ef61f \
+                ripemd160digest=81c0e9ec04c00c18788d2f52caeae8f5ac35de55 \
+                btime=1796932661.987103597 atime=1796944024.949765035 \
+                ctime=1796933203.046729407 ptime=1796932661.987103597 \
+                inode=335472
+    h           size=36 time=1796933203.368262726 cksum=144888695 \
+                md5digest=a996e2228ff37072fd696436eb7db74e \
+                sha1digest=79402c8c186d984227705e7aca4a7b8c7ff7240d \
+                ripemd160digest=72d5a191e1c1f435f38c64129762b778e27cf644 \
+                btime=1796932661.987197433 atime=1796944024.950591651 \
+                ctime=1796933203.368262726 ptime=1796932661.987197433 \
+                inode=335473
+    i           size=60 time=1796933202.477917991 cksum=1654201715 \
+                md5digest=d950b05812598552f392a038e7711c58 \
+                sha1digest=6218dac80e37f68866decd6cf96d38b92370090b \
+                ripemd160digest=5f9153155d0806b01452939cd1c3bf3f05462b6a \
+                btime=1796932661.987272894 atime=1796944024.951106571 \
+                ctime=1796933202.477917991 ptime=1796932661.987272894 \
+                inode=335474
+# ./\342\210\2322
+..
+
+
+# ./\360\237\217\204\360\237\217\274\342\200\215\342\231\200\357\270\217
+\360\237\217\204\360\237\217\274\342\200\215\342\231\200\357\270\217 \
+                type=dir mode=0755 nlink=5 size=160 \
+                time=1796932661.987521066 btime=1796932661.941622993 \
+                ctime=1796943917.377060845 ptime=1796932661.941622993 \
+                inode=335457
+    g           size=44 time=1796933204.127039294 cksum=2362610677 \
+                md5digest=a9a7639af86629a8e91af7ec0b9239d1 \
+                sha1digest=c191c3aa5eb25ae92983c2a011336f0071be269c \
+                ripemd160digest=083d88014bf16835b6503b7212d98e7760079171 \
+                btime=1796932661.987352814 atime=1796944083.844261185 \
+                ctime=1796933204.127039294 ptime=1796932661.987352814 \
+                inode=335475
+    h           size=85 time=1796933204.731083607 cksum=2265345777 \
+                md5digest=1a7c040637c86b701326293fc7067f93 \
+                sha1digest=5a9495f47583df03acc20fc30c8f41a5065ac745 \
+                ripemd160digest=e8404347e74238bebb8e935318286bd77f7afb8a \
+                btime=1796932661.987435231 atime=1796944083.845114585 \
+                ctime=1796933204.731083607 ptime=1796932661.987435231 \
+                inode=335476
+    i           size=54 time=1796933203.748761362 cksum=1908014555 \
+                md5digest=4cd84fa7d64293412ec0d64156caa07b \
+                sha1digest=3285078e79b061c65cd74fb759892baffb644841 \
+                ripemd160digest=930af715d432fc99a3f64619882ca1f78ce01bf9 \
+                btime=1796932661.987512364 atime=1796944083.845645884 \
+                ctime=1796933203.748761362 ptime=1796932661.987512364 \
+                inode=335477
+# ./\360\237\217\204\360\237\217\274\342\200\215\342\231\200\357\270\217
+..
+
+..
+
