@@ -1,0 +1,34 @@
+#	   user: erikn
+#	machine: C1MK2PE0DTY3.local
+#	   tree: /Users/erikn/src/duckdb-mtree/testdata/b/🏄🏼‍♀️
+#	   date: Fri Dec 11 00:13:50 2026
+
+# .
+/set type=file uid=501 gname=staff gid=20 mode=0644 nlink=1 flags=none xattrsdigest=none acldigest=none
+.               type=dir mode=0755 nlink=5 size=160 \
+                time=1796932661.987521066 btime=1796932661.941622993 \
+                ctime=1796943917.377060845 ptime=1796932661.941622993 \
+                inode=335457
+    g           size=44 time=1796933204.127039294 cksum=2362610677 \
+                md5digest=a9a7639af86629a8e91af7ec0b9239d1 \
+                sha1digest=c191c3aa5eb25ae92983c2a011336f0071be269c \
+                ripemd160digest=083d88014bf16835b6503b7212d98e7760079171 \
+                btime=1796932661.987352814 atime=1796944083.844261185 \
+                ctime=1796933204.127039294 ptime=1796932661.987352814 \
+                inode=335475
+    h           size=85 time=1796933204.731083607 cksum=2265345777 \
+                md5digest=1a7c040637c86b701326293fc7067f93 \
+                sha1digest=5a9495f47583df03acc20fc30c8f41a5065ac745 \
+                ripemd160digest=e8404347e74238bebb8e935318286bd77f7afb8a \
+                btime=1796932661.987435231 atime=1796944083.845114585 \
+                ctime=1796933204.731083607 ptime=1796932661.987435231 \
+                inode=335476
+    i           size=54 time=1796933203.748761362 cksum=1908014555 \
+                md5digest=4cd84fa7d64293412ec0d64156caa07b \
+                sha1digest=3285078e79b061c65cd74fb759892baffb644841 \
+                ripemd160digest=930af715d432fc99a3f64619882ca1f78ce01bf9 \
+                btime=1796932661.987512364 atime=1796944083.845645884 \
+                ctime=1796933203.748761362 ptime=1796932661.987512364 \
+                inode=335477
+..
+
