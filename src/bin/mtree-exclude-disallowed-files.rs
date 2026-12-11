@@ -5,7 +5,7 @@
 //! fails with "permission denied" to an mtree(8) `-X` exclude file, so that a
 //! later `mtree -X <file> -p <path> ...` run does not trip over those paths.
 //!
-//! Usage: mtree-exclude-disallowed-files -p <path> -X <exclude-file>
+//! Usage: mtree-exclude-disallowed-files -X <exclude-file> -p <path>
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -14,10 +14,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: mtree-exclude-disallowed-files -p <path> -X <exclude-file>
+const USAGE: &str = "usage: mtree-exclude-disallowed-files -X <exclude-file> -p <path>
 
-  -p path          directory to walk (never crosses a mount point)
   -X exclude-file  mtree(8) exclude file: loaded, honoured, and appended to
+  -p path          directory to walk (never crosses a mount point)
   -h               show this help";
 
 // ---------------------------------------------------------------------------
@@ -313,8 +313,8 @@ fn parse_args() -> Result<(PathBuf, PathBuf), String> {
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
-            Some("-p") => root = Some(PathBuf::from(it.next().ok_or("-p needs an argument")?)),
             Some("-X") => excl = Some(PathBuf::from(it.next().ok_or("-X needs an argument")?)),
+            Some("-p") => root = Some(PathBuf::from(it.next().ok_or("-p needs an argument")?)),
             Some("-h") | Some("--help") => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -324,7 +324,7 @@ fn parse_args() -> Result<(PathBuf, PathBuf), String> {
     }
     match (root, excl) {
         (Some(r), Some(x)) => Ok((r, x)),
-        _ => Err("both -p and -X are required".into()),
+        _ => Err("both -X and -p are required".into()),
     }
 }
 
