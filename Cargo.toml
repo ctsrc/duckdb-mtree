@@ -5,6 +5,7 @@ license = "ISC"
 repository = "https://github.com/ctsrc/duckdb-mtree"
 version = "0.2.0"
 edition = "2024"
+default-run = "duckdb-mtree"
 
 [dependencies]
 anyhow = "1"
