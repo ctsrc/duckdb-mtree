@@ -2,10 +2,10 @@
 ./.Spotlight-V100
 ./.TemporaryItems
 ./.fseventsd
-./private/var/db/SystemKey
-./private/var/folders
 ./private/var/db/ConfigurationProfiles/Store
 ./private/var/db/CoreDuet/Knowledge
-./private/var/db/searchparty
-./private/var/db/lockdown
+./private/var/db/SystemKey
 ./private/var/db/fpsd/dvp
+./private/var/db/lockdown
+./private/var/db/searchparty
+./private/var/folders
