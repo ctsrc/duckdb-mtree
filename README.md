@@ -11,6 +11,25 @@ Rust stable toolchain version 1.100.1
 You'll need the Rust toolchain to build from source –
 get it from the official site at <https://rustup.rs>.
 
+## Full Disk Access
+
+On macOS Catalina, in order for mtree to read all files
+in 'Macintosh HD - Data' as described below, you must first grant
+*Full Disk Access* to *Terminal* and close and reopen *Terminal*.
+
+1. Open *System Preferences*
+2. Navigate to *Security & Privacy* → *Privacy* → *Full Disk Access*.
+3. Click the lock in the bottom left corner to make changes.
+4. Authenticate.
+5. Click the + sign under the list of applications to add an application.
+6. Browse to *Applications* → *Utilities* and select *Terminal*.
+7. Quit the *Terminal* application if it's already running, and reopen it.
+
+After you have finished running the mtree commands, you may revoke
+the *Full Disk Access* permission for *Terminal* if you wish. Just
+remember to reenable it again each time you want to run mtree over
+'Macintosh HD - Data' if you decide to revoke it after each run.
+
 ## Preparing mtree reports
 
 mtree(8) ships included by default on macOS, FreeBSD,
