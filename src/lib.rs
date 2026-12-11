@@ -1,7 +1,11 @@
 use anyhow::{Context, Result, bail};
-use duckdb::{Connection, params};
+use duckdb::{AccessMode, Config, Connection, params};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::str::FromStr;
+
+#[cfg(test)]
+mod tests;
 
 pub const COLUMNS: &str = "
     source_line     UBIGINT NOT NULL,
@@ -215,6 +219,31 @@ pub fn build_row(source_line: u64, path: String, kv: &BTreeMap<String, String>) 
 
 // ---------- parser ----------
 
+/// Apply the `key=value` tokens of a `/set` line to the current defaults.
+fn apply_set<'a>(
+    defaults: &mut BTreeMap<String, String>,
+    toks: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    for t in toks {
+        let (k, v) = t
+            .split_once('=')
+            .with_context(|| format!("bad /set token {t:?}"))?;
+        defaults.insert(k.to_string(), v.to_string());
+    }
+    Ok(())
+}
+
+/// Apply the keyword tokens of an `/unset` line to the current defaults.
+fn apply_unset<'a>(defaults: &mut BTreeMap<String, String>, toks: impl Iterator<Item = &'a str>) {
+    for t in toks {
+        if t == "all" {
+            defaults.clear();
+        } else {
+            defaults.remove(t);
+        }
+    }
+}
+
 pub fn parse(text: &str) -> Result<Parsed> {
     let physical: Vec<&str> = text.split_terminator('\n').collect();
     let mut defaults: BTreeMap<String, String> = BTreeMap::new();
@@ -259,23 +288,11 @@ pub fn parse(text: &str) -> Result<Parsed> {
 
         match first {
             "/set" => {
-                for t in toks {
-                    let (k, v) = t
-                        .split_once('=')
-                        .with_context(|| format!("bad /set token {t:?}"))
-                        .with_context(ctx)?;
-                    defaults.insert(k.to_string(), v.to_string());
-                }
+                apply_set(&mut defaults, toks).with_context(ctx)?;
                 meta.push((start, "set", raw));
             }
             "/unset" => {
-                for t in toks {
-                    if t == "all" {
-                        defaults.clear();
-                    } else {
-                        defaults.remove(t);
-                    }
-                }
+                apply_unset(&mut defaults, toks);
                 meta.push((start, "unset", raw));
             }
             ".." => {
@@ -404,4 +421,375 @@ pub fn load(parsed: &Parsed, db_path: &str, stage_path: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+// ---------- mtree text output ----------
+//
+// The inverse of `parse`: turn rows and non-entry lines back into the text
+// format that mtree(8) prints. Entry lines are regenerated rather than stored,
+// following the layout of the macOS mtree used to produce the sample reports:
+//
+//   * a name column padded to 15 characters (files indented 4, directories 0),
+//     with names longer than that followed by an immediate line break,
+//   * keywords wrapped with ` \` before they would pass column 77 (this is the
+//     `output()` routine from BSD mtree's create.c, including its habit of
+//     advancing the column by `len + 2` per keyword),
+//   * continuation lines indented 15 spaces,
+//   * only keywords that differ from the `/set` defaults in effect.
+
+/// Column at which the keyword list starts, and the width of the name column.
+const INDENT_NAME_LEN: usize = 15;
+/// mtree wraps keywords once they would reach `MAX_LINE_LEN - 3`.
+const MAX_LINE_LEN: usize = 80;
+
+/// Nanoseconds since the epoch -> "sec.nsec" with a 9-digit fraction.
+/// Inverse of [`parse_ns`].
+pub fn format_ns(ns: i64) -> String {
+    format!(
+        "{}.{:09}",
+        ns.div_euclid(1_000_000_000),
+        ns.rem_euclid(1_000_000_000)
+    )
+}
+
+/// Octal with a leading zero, like mtree's `%#o`.
+pub fn format_mode(mode: u16) -> String {
+    if mode == 0 {
+        "0".to_string()
+    } else {
+        format!("0{mode:o}")
+    }
+}
+
+/// Lowercase hex. Inverse of [`hex`].
+pub fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Encode a name the way mtree prints it: printable ASCII is kept as is;
+/// everything else (control characters, every byte of non-ASCII UTF-8, space,
+/// tab, newline, backslash and `#`) becomes a three-digit octal escape.
+/// Inverse of [`unvis`].
+pub fn vis_name(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b' ' | b'\t' | b'\n' | b'\\' | b'#' => out.push_str(&format!("\\{b:03o}")),
+            0x21..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out
+}
+
+/// Join backslash-continued physical lines the same way [`parse`] does.
+fn join_continuations(raw: &str) -> String {
+    let mut lines = raw.split('\n');
+    let mut logical = lines.next().unwrap_or("").to_string();
+    while logical.trim_end().ends_with('\\') {
+        let n = logical.trim_end().len() - 1;
+        logical.truncate(n);
+        logical.push(' ');
+        match lines.next() {
+            Some(l) => logical.push_str(l),
+            None => break,
+        }
+    }
+    logical
+}
+
+/// `Some(value)` if the row has a value that differs from the default.
+fn changed<'a, T: PartialEq>(row: &'a Option<T>, def: &Option<T>) -> Option<&'a T> {
+    match row {
+        Some(v) if row != def => Some(v),
+        _ => None,
+    }
+}
+
+/// `xattrsdigest` and `acldigest` may be the literal `none`, which is stored
+/// as NULL, so a NULL under a non-NULL default has to be written back as `none`.
+fn digest_keyword(kw: &mut Vec<String>, key: &str, row: &Option<Vec<u8>>, def: &Option<Vec<u8>>) {
+    match (row, def) {
+        (Some(v), _) if row != def => kw.push(format!("{key}={}", hex_encode(v))),
+        (None, Some(_)) => kw.push(format!("{key}=none")),
+        _ => {}
+    }
+}
+
+/// The `key=value` words of an entry, in mtree's order, leaving out everything
+/// that equals the current `/set` defaults (`def`).
+///
+/// The order of the keywords seen in the sample reports (type, mode, nlink,
+/// size, time, cksum, md5digest, sha1digest, ripemd160digest, btime, atime,
+/// ctime, ptime, inode) is confirmed. Where `uid`, `gname`, `gid`, `flags`,
+/// `xattrsdigest` and `acldigest` go is taken from the order of the `/set` line.
+fn keywords(r: &Row, def: &Row) -> Vec<String> {
+    let mut kw = Vec::new();
+    if let Some(v) = changed(&r.entry_type, &def.entry_type) {
+        kw.push(format!("type={v}"));
+    }
+    if let Some(v) = changed(&r.uid, &def.uid) {
+        kw.push(format!("uid={v}"));
+    }
+    if let Some(v) = changed(&r.gname, &def.gname) {
+        kw.push(format!("gname={}", vis_name(v)));
+    }
+    if let Some(v) = changed(&r.gid, &def.gid) {
+        kw.push(format!("gid={v}"));
+    }
+    if let Some(v) = changed(&r.mode, &def.mode) {
+        kw.push(format!("mode={}", format_mode(*v)));
+    }
+    if let Some(v) = changed(&r.nlink, &def.nlink) {
+        kw.push(format!("nlink={v}"));
+    }
+    if let Some(v) = changed(&r.flags, &def.flags) {
+        kw.push(format!("flags={v}"));
+    }
+    digest_keyword(&mut kw, "xattrsdigest", &r.xattrsdigest, &def.xattrsdigest);
+    digest_keyword(&mut kw, "acldigest", &r.acldigest, &def.acldigest);
+    if let Some(v) = changed(&r.size, &def.size) {
+        kw.push(format!("size={v}"));
+    }
+    if let Some(v) = changed(&r.mtime_ns, &def.mtime_ns) {
+        kw.push(format!("time={}", format_ns(*v)));
+    }
+    if let Some(v) = changed(&r.cksum, &def.cksum) {
+        kw.push(format!("cksum={v}"));
+    }
+    if let Some(v) = changed(&r.md5digest, &def.md5digest) {
+        kw.push(format!("md5digest={}", hex_encode(v)));
+    }
+    if let Some(v) = changed(&r.sha1digest, &def.sha1digest) {
+        kw.push(format!("sha1digest={}", hex_encode(v)));
+    }
+    if let Some(v) = changed(&r.ripemd160digest, &def.ripemd160digest) {
+        kw.push(format!("ripemd160digest={}", hex_encode(v)));
+    }
+    if let Some(v) = changed(&r.btime_ns, &def.btime_ns) {
+        kw.push(format!("btime={}", format_ns(*v)));
+    }
+    if let Some(v) = changed(&r.atime_ns, &def.atime_ns) {
+        kw.push(format!("atime={}", format_ns(*v)));
+    }
+    if let Some(v) = changed(&r.ctime_ns, &def.ctime_ns) {
+        kw.push(format!("ctime={}", format_ns(*v)));
+    }
+    if let Some(v) = changed(&r.ptime_ns, &def.ptime_ns) {
+        kw.push(format!("ptime={}", format_ns(*v)));
+    }
+    if let Some(v) = changed(&r.inode, &def.inode) {
+        kw.push(format!("inode={v}"));
+    }
+    kw
+}
+
+/// Lay out one entry line (plus continuation lines), newline-terminated.
+/// `name` must already be vis-encoded.
+fn layout_entry(indent: usize, name: &str, kws: &[String]) -> String {
+    let mut out = " ".repeat(indent);
+    out.push_str(name);
+    let mut offset = indent + name.len();
+    if offset > INDENT_NAME_LEN {
+        // Name too long for the name column: the first keyword wraps.
+        offset = MAX_LINE_LEN;
+    } else {
+        out.push_str(&" ".repeat(INDENT_NAME_LEN - offset));
+        offset = INDENT_NAME_LEN;
+    }
+    for kw in kws {
+        if offset + kw.len() > MAX_LINE_LEN - 3 {
+            out.push_str(" \\\n");
+            out.push_str(&" ".repeat(INDENT_NAME_LEN));
+            offset = INDENT_NAME_LEN;
+        }
+        out.push(' ');
+        out.push_str(kw);
+        offset += kw.len() + 2;
+    }
+    out.push('\n');
+    out
+}
+
+/// Replays an mtree report in source order and writes it as text. It keeps the
+/// same state as [`parse`] (the `/set` defaults and the directory stack) so it
+/// can undo what parsing resolved: relative names, and keywords that were
+/// inherited from `/set`.
+struct Renderer<W: Write> {
+    out: W,
+    defaults: BTreeMap<String, String>,
+    /// `defaults` decoded into a Row; rebuilt lazily after a `/set` or `/unset`.
+    default_row: Option<Row>,
+    stack: Vec<String>,
+}
+
+impl<W: Write> Renderer<W> {
+    fn new(out: W) -> Self {
+        Renderer {
+            out,
+            defaults: BTreeMap::new(),
+            default_row: None,
+            stack: Vec::new(),
+        }
+    }
+
+    /// A comment, blank line, `/set` or `/unset`. Written back verbatim.
+    fn meta(&mut self, kind: &str, text: &str) -> Result<()> {
+        if kind == "set" || kind == "unset" {
+            let logical = join_continuations(text);
+            let mut toks = logical.split_ascii_whitespace();
+            toks.next(); // the directive itself
+            if kind == "set" {
+                apply_set(&mut self.defaults, toks)?;
+            } else {
+                apply_unset(&mut self.defaults, toks);
+            }
+            self.default_row = None;
+        }
+        writeln!(self.out, "{text}")?;
+        Ok(())
+    }
+
+    /// Split a stored path back into the name as written in the report, and
+    /// whether that name was a full path (contained a '/').
+    fn split_name(&self, path: &str) -> (String, bool) {
+        if !self.stack.is_empty() {
+            let prefix = self.stack.join("/");
+            if let Some(rest) = path
+                .strip_prefix(prefix.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+                && !rest.contains('/')
+            {
+                return (rest.to_string(), false);
+            }
+        }
+        (path.to_string(), path.contains('/'))
+    }
+
+    /// An entry row, or a `..` row (a row without a path).
+    fn entry(&mut self, row: &Row) -> Result<()> {
+        let Some(path) = row.path.as_deref() else {
+            self.stack.pop();
+            writeln!(self.out, "..")?;
+            return Ok(());
+        };
+        if self.default_row.is_none() {
+            self.default_row = Some(
+                build_row(0, String::new(), &self.defaults)
+                    .context("cannot decode /set defaults")?,
+            );
+        }
+        let kws = keywords(row, self.default_row.as_ref().unwrap());
+        let (name, full) = self.split_name(path);
+        let is_dir = row.entry_type.as_deref() == Some("dir");
+        let indent = if is_dir { 0 } else { 4 };
+        self.out
+            .write_all(layout_entry(indent, &vis_name(&name), &kws).as_bytes())?;
+        if !full && is_dir {
+            self.stack.push(name);
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
+/// Render already-parsed data as mtree text, without going through DuckDB.
+/// `parsed.rows` and `parsed.meta` must be in source-line order, as `parse`
+/// returns them.
+pub fn render(parsed: &Parsed) -> Result<String> {
+    let (rows, meta) = (&parsed.rows, &parsed.meta);
+    let mut buf = Vec::new();
+    let mut r = Renderer::new(&mut buf);
+    let (mut i, mut j) = (0, 0);
+    while i < rows.len() || j < meta.len() {
+        let meta_next = match (rows.get(i), meta.get(j)) {
+            (Some(row), Some(m)) => m.0 < row.source_line,
+            (None, _) => true,
+            (_, None) => false,
+        };
+        if meta_next {
+            let (line, kind, text) = &meta[j];
+            r.meta(kind, text).with_context(|| format!("line {line}"))?;
+            j += 1;
+        } else {
+            let row = &rows[i];
+            r.entry(row)
+                .with_context(|| format!("line {}", row.source_line))?;
+            i += 1;
+        }
+    }
+    r.finish()?;
+    String::from_utf8(buf).context("rendered report is not valid UTF-8")
+}
+
+/// Entries and non-entry lines interleaved in source order. Line numbers are
+/// unique across both tables, so the join pairs each line with at most one side.
+/// `l.kind` is NULL exactly for entry rows (including `..` rows).
+const EXPORT_SQL: &str = "
+    SELECT COALESCE(e.source_line, l.source_line) AS line,
+           l.kind, l.text,
+           e.path, e.entry_type, e.uid, e.gid, e.gname, e.mode, e.nlink,
+           e.size, e.flags, e.inode, e.cksum,
+           e.mtime_ns, e.btime_ns, e.atime_ns, e.ctime_ns, e.ptime_ns,
+           e.md5digest, e.sha1digest, e.ripemd160digest,
+           e.xattrsdigest, e.acldigest
+    FROM mtree_entries e
+    FULL OUTER JOIN mtree_lines l ON e.source_line = l.source_line
+    ORDER BY line";
+
+/// Read a database written by [`load`] and write it back out as mtree text.
+pub fn export<W: Write>(db_path: &str, out: W) -> Result<()> {
+    let config = Config::default().access_mode(AccessMode::ReadOnly)?;
+    let db = Connection::open_with_flags(db_path, config)
+        .with_context(|| format!("opening {db_path}"))?;
+    let mut stmt = db.prepare(EXPORT_SQL)?;
+    let mut rows = stmt.query([])?;
+    let mut r = Renderer::new(out);
+    while let Some(row) = rows.next()? {
+        let line: u64 = row.get(0)?;
+        let kind: Option<String> = row.get(1)?;
+        if let Some(kind) = kind {
+            let text: String = row.get(2)?;
+            r.meta(&kind, &text)
+                .with_context(|| format!("line {line}"))?;
+        } else {
+            let entry = Row {
+                source_line: line,
+                path: row.get(3)?,
+                entry_type: row.get(4)?,
+                uid: row.get(5)?,
+                gid: row.get(6)?,
+                gname: row.get(7)?,
+                mode: row.get(8)?,
+                nlink: row.get(9)?,
+                size: row.get(10)?,
+                flags: row.get(11)?,
+                inode: row.get(12)?,
+                cksum: row.get(13)?,
+                mtime_ns: row.get(14)?,
+                btime_ns: row.get(15)?,
+                atime_ns: row.get(16)?,
+                ctime_ns: row.get(17)?,
+                ptime_ns: row.get(18)?,
+                md5digest: row.get(19)?,
+                sha1digest: row.get(20)?,
+                ripemd160digest: row.get(21)?,
+                xattrsdigest: row.get(22)?,
+                acldigest: row.get(23)?,
+            };
+            r.entry(&entry).with_context(|| format!("line {line}"))?;
+        }
+    }
+    r.finish()
+}
+
+/// [`export`] into a `String`.
+pub fn export_to_string(db_path: &str) -> Result<String> {
+    let mut buf = Vec::new();
+    export(db_path, &mut buf)?;
+    String::from_utf8(buf).context("exported report is not valid UTF-8")
 }

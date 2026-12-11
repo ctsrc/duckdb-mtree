@@ -77,6 +77,9 @@ the user data volume 'Macintosh HD - Data'.
 
 ## Loading mtree reports into DuckDB databases using `duckdb-mtree`
 
+The command is `duckdb-mtree import <report|-> <out.duckdb> [parquet-stage-path]`.
+The word `import` is optional, so the shorter form used below works too.
+
 For the 'Macintosh HD' mtree report:
 
 ```zsh
@@ -92,6 +95,29 @@ duckdb-mtree \
   mtree_out/macintosh_hd_data.txt \
   mtree_duckdb/macintosh_hd_data.duckdb
 ```
+
+## Exporting a DuckDB database back to an mtree report
+
+```zsh
+duckdb-mtree export mtree_duckdb/macintosh_hd.duckdb > macintosh_hd_roundtrip.txt
+```
+
+or, to write to a file instead of stdout:
+
+```zsh
+duckdb-mtree export mtree_duckdb/macintosh_hd.duckdb macintosh_hd_roundtrip.txt
+```
+
+The database does not store the text of entry lines, so they are regenerated:
+keywords that match the `/set` defaults in effect are left out, names are
+vis(3)-encoded, and lines are padded and wrapped the way mtree does it.
+Comments, blank lines, `/set` and `/unset` lines are stored verbatim.
+
+For reports written by the macOS mtree with the options shown above, the
+exported text is byte-for-byte identical to the original; `cargo test` checks
+this for the sample reports. A report from another mtree implementation, or
+one edited by hand, exports as equivalent text that may be laid out
+differently.
 
 ## Run on sample data
 
@@ -116,6 +142,12 @@ loaded 17 entries, 21 non-entry lines
 This will create the DuckDB database file
 `testdata/mtree_duckdb/a.duckdb`.
 
+To write the report back out of that database:
+
+```zsh
+cargo run --release -- export testdata/mtree_duckdb/a.duckdb
+```
+
 Note that by design, `duckdb-mtree` does not let you append/update
 a DuckDB database file that already contains imported mtree data.
 Either delete the previous file first before running again, or use
@@ -131,6 +163,18 @@ Error: Catalog Error: Table with name "mtree_entries" already exists!
 Caused by:
     Error code 1: Unknown error code
 ```
+
+## Tests
+
+```zsh
+cargo test --release
+```
+
+The roundtrip tests in `src/tests/` load each of `testdata/mtree_out/a.txt`,
+`b.txt` and `b_surfer.txt` into `testdata/mtree_duckdb/<name>.duckdb` (staged
+through `<name>_staged.parquet`), export that database again, and require the
+result to equal the original report exactly. They replace any database and
+Parquet files already in `testdata/mtree_duckdb/`.
 
 ## Read-only system volume and user data volume on macOS
 
