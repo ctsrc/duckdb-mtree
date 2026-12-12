@@ -94,6 +94,139 @@ the sample mtree exclude file included in this repository
 for use on macOS Catalina systems when running mtree over
 the user data volume 'Macintosh HD - Data'.
 
+### When mtree stops early: `mtree-exclude-disallowed-files`
+
+#### When to use it
+
+Sometimes mtree stops before it has walked everything, and the report
+is left incomplete. It prints an error such as
+
+```text
+mtree: SystemKey: Operation not permitted
+```
+
+and exits. This happens when mtree meets a file or directory that it is
+not allowed to read, even when run with `sudo` and with *Full Disk Access*
+granted to *Terminal*. Paths protected by System Integrity Protection are
+one example. It is most likely on the user data volume.
+
+mtree has no option for carrying on after such an error. (The FreeBSD
+mtree(8) manual page lists none; check `man mtree` on your system.)
+The only remedy is to list the offending paths in the exclude file given
+with `-X`. Finding them one at a time, by running mtree until it fails,
+adding the path it complained about, and running it again, can take a
+very long time on a large volume.
+
+`mtree-exclude-disallowed-files` finds them all in a single pass.
+Use it when:
+
+- an mtree run ends early with a permission error (or any other read error),
+  or
+- you are about to make a report of a volume you have not run mtree over
+  before, and want to avoid failed runs.
+
+#### What it does
+
+It walks the directory given with `-p` and:
+
+- never crosses a file-system boundary, like `mtree -x`;
+- skips every path matched by the exclude file given with `-X`, and does
+  not descend into excluded directories;
+- reads one byte from every regular file (symbolic links, FIFOs, sockets
+  and devices are neither followed nor opened);
+- appends the path of anything it fails to read, or to list if it is a
+  directory, to the exclude file.
+
+Every kind of read error is recorded in the exclude file, except `ENOENT`
+("No such file or directory"). A path that the directory listing just
+showed but that then cannot be found is unusual, so it is only reported
+and left out of the exclude file.
+
+#### How to use it
+
+Build the tools:
+
+```zsh
+cargo build --release
+```
+
+The program is then at `target/release/mtree-exclude-disallowed-files`.
+
+The exclude file you give with `-X` is **appended to**. Work on a copy so
+that the sample file in the repository stays as it is:
+
+```zsh
+cp mtree_excl_macOS_Catalina_Macintosh_HD_Data.txt \
+   my_excl_Macintosh_HD_Data.txt
+```
+
+Run the program with the same privileges as you would run mtree with, and
+over the same path:
+
+```zsh
+sudo target/release/mtree-exclude-disallowed-files \
+  -p /System/Volumes/Data/ \
+  -X my_excl_Macintosh_HD_Data.txt
+```
+
+(Build first and then run the binary with `sudo`, rather than using
+`sudo cargo run`, so that `cargo` does not leave root-owned files in
+`target/`.)
+
+It reads a byte from every file on the volume, so expect it to take a
+while. Each path it adds is printed as it is found, and the exclude file
+is updated straight away, so an interrupted run loses nothing.
+
+```text
+excluded: ./path/to/unreadable-file (open/read file: Operation not permitted (os error 1))
+excluded: ./path/to/unlistable-dir (list directory: Permission denied (os error 13))
+done: 1234567 files read, 98765 dirs, 2 newly excluded, 5 already excluded, 1 mount points skipped, 0 reported only (ENOENT), 0 not recordable
+```
+
+Then run mtree as before, using the extended exclude file:
+
+```zsh
+sudo mtree \
+  -c \
+  -x \
+  -X my_excl_Macintosh_HD_Data.txt \
+  -K cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,ptime,inode,xattrsdigest,acldigest,type \
+  -p /System/Volumes/Data/ \
+  > mtree_out/macintosh_hd_data.txt
+```
+
+Run `mtree-exclude-disallowed-files -h` for a summary of the options.
+
+#### Notes
+
+- Use the same `-p` path for the program and for mtree. The program writes
+  paths relative to `-p`, in the `./some/path` form that mtree matches
+  against.
+- The program can be run again at any time. It honours what is already in
+  the exclude file, so a second run over an unchanged tree adds nothing.
+- Existing lines in the exclude file are never changed, and no comment
+  lines are ever added. Only new lines are appended.
+- The exclude file holds `fnmatch(3)` patterns, as described in mtree(8).
+  A pattern that contains a `/` is matched against the whole path relative
+  to the start directory. Otherwise it is matched against the file name
+  only. The program loads and honours such patterns, and escapes `*`, `?`,
+  `[` and `\` in the paths it adds, so each added line matches exactly one
+  path.
+- A path whose name contains a newline cannot be written to a line-based
+  file. It is reported as `NOT RECORDED` and you would have to deal with it
+  separately.
+- The exit status is 0 when the walk completes. It is 1 if the walk had to
+  be abandoned, which happens when the `-p` directory itself cannot be
+  listed or the exclude file cannot be written. It is 2 for bad arguments.
+- Reading a file may cause macOS to download it first if its contents are
+  stored only in iCloud. Take that into account if you have such files
+  under the path you are scanning.
+- The program checks that files and directories can be read, which is
+  what stops mtree in the cases described above. It cannot promise that
+  mtree will run through, because mtree may also fail for other reasons,
+  for instance when files change while it runs. If mtree still stops,
+  add the path it names to your exclude file by hand and run it again.
+
 ## Loading mtree reports into DuckDB databases using `duckdb-mtree`
 
 The command is `duckdb-mtree import <report|-> <out.duckdb> [parquet-stage-path]`.
