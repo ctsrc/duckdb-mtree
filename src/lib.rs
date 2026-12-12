@@ -7,6 +7,8 @@ use std::str::FromStr;
 #[cfg(test)]
 mod tests;
 
+pub mod disallowed;
+
 pub const COLUMNS: &str = "
     source_line     UBIGINT NOT NULL,
     path            VARCHAR,
