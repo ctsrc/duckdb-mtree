@@ -224,8 +224,187 @@ Run `mtree-exclude-disallowed-files -h` for a summary of the options.
 - The program checks that files and directories can be read, which is
   what stops mtree in the cases described above. It cannot promise that
   mtree will run through, because mtree may also fail for other reasons,
-  for instance when files change while it runs. If mtree still stops,
-  add the path it names to your exclude file by hand and run it again.
+  for instance when files change while it runs. If mtree still stops
+  on a path that cannot be blamed on permissions, see `mtree-bisect` below.
+  Otherwise add the path it names to your exclude file by hand and run it
+  again.
+
+### When mtree fails depending on what else it walks: `mtree-bisect`
+
+#### When to use it
+
+Some mtree failures are not caused by an unreadable path, so
+`mtree-exclude-disallowed-files` cannot fix them. For example, mtree
+may stop with
+
+```text
+mtree: sw: No such file or directory
+```
+
+although `sw` exists, can be listed, and walks fine when mtree is pointed at
+it alone. The error appears only when some *other* part of the tree is walked
+as well. Something in that other part changes how mtree treats `sw`, and
+you do not know what.
+
+Finding it by hand means excluding half of the top-level directories, running
+mtree, and repeating, and every full run can take an hour. `mtree-bisect`
+does that search for you: it runs the real mtree over smaller and smaller
+parts of the tree and reports the smallest set of paths that still makes
+mtree fail.
+
+#### What it does
+
+1. **Scan.** It reads one byte from every regular file under `-p`, never
+   crossing file systems, just like `mtree-exclude-disallowed-files`. Every
+   path that fails, except for `ENOENT`, is added to a *working copy* of your
+   exclude file in the work directory, so that protected paths such as
+   `SystemKey` cannot cause failures in later rounds. Your own exclude file
+   is never modified. `ENOENT` errors are only reported, in
+   `scan-report.txt`.
+2. **Baseline.** It runs your mtree command with nothing excluded (beyond
+   the exclude file). This run must fail, otherwise there is nothing to
+   bisect.
+3. **Reduce.** It narrows the top-level entries down to a minimal set that
+   still fails, together with the entries you give with `-k`. It uses
+   delta debugging (ddmin), so it also finds failures that need several
+   entries *together*.
+4. **Refine.** It repeats the reduction inside each remaining directory,
+   and so on downwards, until only files remain (or directories that fail
+   even when empty).
+
+#### How to use it
+
+Build the tools with `cargo build --release`, then run the program with the
+same privileges as you run mtree with. Give it the mtree command line you
+normally use after `--`, but without `-p` and `-X`, which `mtree-bisect`
+adds itself for every round:
+
+```zsh
+sudo target/release/mtree-bisect \
+  -p /System/Volumes/Data/ \
+  -X my_excl_Macintosh_HD_Data.txt \
+  -w bisect_work \
+  -k ./sw \
+  -- mtree \
+       -c \
+       -x \
+       -K cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,ptime,inode,xattrsdigest,acldigest,type
+```
+
+- `-p root` is the tree to walk.
+- `-X file` is your existing exclude file, for example the extended copy
+  made with `mtree-exclude-disallowed-files`. It is never modified.
+- `-w dir` is the work directory, created if needed. It holds all state.
+- `-k entry` is a top-level entry that stays in every round, here the
+  directory that mtree complained about. It may be given several times, and
+  may be written `sw` or `./sw`. Only top-level entries are accepted.
+- `-m text` (optional) counts a round as failing only if its stderr contains
+  `text`. Use it if different failures can occur and you only care about one,
+  for example `-m 'sw:'`.
+- Everything after `--` is the mtree command. Its standard output is
+  discarded.
+
+Run `sudo` on `mtree-bisect` itself, and do not put `sudo` in the command
+after `--`.
+
+Use the same keywords for the mtree command as in the run that fails. If the
+failure does not depend on the checksums, a cheaper set of keywords makes
+every round much faster.
+
+A round counts as failing if the command exits with a non-zero status or
+writes anything at all to stderr. If a failing round prints a different
+first error line than the baseline run did, `mtree-bisect` prints a `NOTE`,
+which means you may be chasing a second, unrelated problem.
+
+Progress goes to stderr, with the time since the start in brackets, for
+example (paths illustrative):
+
+```text
+[0:12:31] round 7 running  top: ./dir1 ./dir2 ./sw
+[1:07:40] round 7 -> FAIL after 0:55:09: mtree: sw: No such file or directory
+[1:07:40] cached FAIL  top: ./dir1 ./dir2 ./sw
+```
+
+The result is printed to stdout at the end, for example:
+
+```text
+==== result ====
+kept in every round: ./sw
+needed together with the kept entries:
+  ./dir1/sub/file1
+  ./dir2/file2
+failure: mtree: sw: No such file or directory
+exclude file reproducing it: bisect_work/minimal.exclude
+rounds: 26 run, 16 answered from earlier results, 5:42:10 elapsed
+```
+
+Every path in the list is needed as far as the search could tell: with any
+one of them excluded, the failure went away. A listed *directory* means that mtree fails even when that
+directory is empty (or is a mount point, or cannot be listed).
+
+The final selection is run once more as a check. If it does not fail the
+second time, a warning says the failure may be flaky.
+
+#### Using the result
+
+`bisect_work/minimal.exclude` is a complete exclude file that excludes
+everything except the kept entries and the paths in the result. Running
+mtree with it reproduces the failure after walking only that small part of
+the tree, which makes it a fast way to experiment, to look at the problem
+with `fs_usage`, or to report it:
+
+```zsh
+sudo mtree -c -x -X bisect_work/minimal.exclude -p /System/Volumes/Data/ > /dev/null
+```
+
+#### Resuming
+
+Every finished round is appended to `bisect_work/results.tsv`, and the search
+is deterministic. If the program is interrupted, or you stop it, run exactly
+the same command again: finished rounds are answered from `results.tsv`
+without running mtree, and the search carries on where it stopped (a round
+that was interrupted is simply run again). The scan is not repeated either;
+delete `bisect_work/scan.done` to make it run again.
+
+Results are matched on the tree root, the command line, `-m`, and the
+exact list of paths excluded, so changing any of those makes earlier results
+unusable and rounds are run afresh.
+
+#### The work directory
+
+| File | Contents |
+| --- | --- |
+| `base-exclude.txt` | working copy of your exclude file, extended by the scan |
+| `scan.done` | marker that the scan completed |
+| `scan-report.txt` | every error the scan met, including the `ENOENT` ones |
+| `results.tsv` | one line per round: key, `FAIL` or `pass`, seconds, first line of stderr |
+| `round-NNNN.exclude` | the exclude file that round used |
+| `round-NNNN.stderr` | everything the command wrote to stderr in that round |
+| `minimal.exclude` | exclude file that reproduces the failure with the fewest paths |
+
+#### Notes
+
+- You do not need to run `mtree-exclude-disallowed-files` first, because
+  `mtree-bisect` does the same scan itself. But it records the paths it finds
+  only in `base-exclude.txt`. If you want them added to your own exclude file
+  as well, run `mtree-exclude-disallowed-files` too.
+- The first rounds, which walk large parts of the tree, are the slowest.
+  Expect on the order of a dozen rounds or more, and more again when the
+  search has to go down into directories.
+- The search needs the failure to be repeatable. A failure that comes and
+  goes, or a volume that changes a lot while the search runs, can lead it
+  to the wrong place. Pick a quiet moment for the run.
+- If the baseline run does not fail, `mtree-bisect` stops with an error
+  and nothing is bisected. Look at `round-*.stderr` in the work directory
+  to see what the run printed. Make sure the command after `--` is the
+  one that fails for you.
+- `-k` must name a top-level entry that exists under `-p` and that is not
+  excluded by your exclude file.
+- Directories that are mount points are not descended into, as with
+  `mtree -x`.
+- The exit status is 0 when the search finishes, 1 on an error (including a
+  baseline that does not fail), and 2 for bad arguments. Run
+  `mtree-bisect -h` for a summary of the options.
 
 ## Loading mtree reports into DuckDB databases using `duckdb-mtree`
 
