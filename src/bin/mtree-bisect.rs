@@ -319,13 +319,24 @@ impl Bisector {
         parts.join(" | ")
     }
 
-    /// Run mtree over the current selection. True means it still fails.
+    /// Run mtree over the current selection, or reuse an earlier answer for the
+    /// same selection. True means it still fails.
     fn test(&mut self) -> io::Result<bool> {
+        self.round(false)
+    }
+
+    /// Run mtree over the current selection even if an answer is already known.
+    /// Used to check that the final result really does fail again.
+    fn retest(&mut self) -> io::Result<bool> {
+        self.round(true)
+    }
+
+    fn round(&mut self, force: bool) -> io::Result<bool> {
         let lines = self.exclusion_lines();
         let key = key_of(&self.seed, &lines);
         let desc = self.describe_spec();
 
-        if let Some(o) = self.cache.get(&key).cloned() {
+        if !force && let Some(o) = self.cache.get(&key).cloned() {
             self.cached += 1;
             eprintln!(
                 "[{}] cached {}  {desc}",
@@ -593,7 +604,7 @@ fn run(cfg: Config) -> BoxResult<()> {
     b.refine(0)?;
 
     eprintln!("\n== verifying the final selection ==");
-    let still_fails = b.test()?;
+    let still_fails = b.retest()?;
 
     let minimal_path = b.cfg.work.join("minimal.exclude");
     let mut text = Vec::new();
