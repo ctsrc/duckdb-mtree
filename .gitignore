@@ -1,3 +1,4 @@
 /target
+/bisect_work
 /mtree_staged.parquet
 .DS_Store
