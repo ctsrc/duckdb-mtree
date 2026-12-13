@@ -8,6 +8,7 @@ use std::str::FromStr;
 mod tests;
 
 pub mod disallowed;
+pub mod firmlinks;
 
 pub const COLUMNS: &str = "
     source_line     UBIGINT NOT NULL,

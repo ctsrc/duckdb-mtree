@@ -22,8 +22,9 @@
 // NOTE: `duckdb_mtree` is the library crate name; change it if yours differs.
 use duckdb_mtree::disallowed::{
     DirChild, Disposition, ExcludeFile, ROOT_REL, Scanner, ddmin, escape_pattern, list_children,
-    lossy, normalize_rel, root_dev,
+    lossy, normalize_rel, rel_to_path, root_dev,
 };
+use duckdb_mtree::firmlinks::{dotdot_escapes, firmlink_on_path};
 use std::collections::HashMap;
 use std::error::Error;
 use std::ffi::OsString;
@@ -282,6 +283,21 @@ impl Bisector {
 
     fn stamp(&self) -> String {
         fmt_elapsed(self.started.elapsed())
+    }
+
+    /// The top-level entries that are firmlinks: directories that `..` does
+    /// not lead back out of to the root.
+    fn top_level_firmlinks(&self) -> Vec<Vec<u8>> {
+        self.levels[0]
+            .all
+            .iter()
+            .filter(|c| c.expandable())
+            .filter(|c| {
+                dotdot_escapes(&rel_to_path(&self.cfg.root, &c.rel), &self.cfg.root)
+                    .unwrap_or(false)
+            })
+            .map(|c| c.rel.clone())
+            .collect()
     }
 
     /// Everything that must be excluded for the current selection.
@@ -554,6 +570,22 @@ fn ensure_scan(cfg: &Config) -> BoxResult<PathBuf> {
         return Err(e.into());
     }
     eprintln!("scan done: {}", scanner.stats);
+    for d in &scanner.firmlink_dirs {
+        if let Err(e) = writeln!(
+            report,
+            "firmlink\tstat\t{}\t-\t\"..\" does not lead back to the parent",
+            lossy(d)
+        ) {
+            return Err(e.into());
+        }
+    }
+    if !scanner.firmlink_dirs.is_empty() {
+        eprintln!(
+            "  note: {} firmlinks found (listed in {})",
+            scanner.firmlink_dirs.len(),
+            cfg.work.join("scan-report.txt").display()
+        );
+    }
     if scanner.stats.report_only > 0 {
         eprintln!(
             "  note: {} ENOENT error(s) were only reported; see {}",
@@ -565,6 +597,64 @@ fn ensure_scan(cfg: &Config) -> BoxResult<PathBuf> {
     Ok(copy)
 }
 
+/// Print the outcome of a finished search.
+fn print_result(b: &Bisector, still_fails: bool, minimal_path: &Path) {
+    println!("\n==== result ====");
+    if !still_fails {
+        println!(
+            "WARNING: the final selection did not fail when re-run; the failure may be flaky."
+        );
+    }
+    if !b.cfg.keep.is_empty() {
+        println!(
+            "kept in every round: {}",
+            b.cfg
+                .keep
+                .iter()
+                .map(|k| lossy(k))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    if b.culprits.is_empty() {
+        println!("no other entries are needed: the failure occurs with only the kept entries.");
+    } else {
+        println!("needed together with the kept entries:");
+        let mut any_firmlink = false;
+        for c in &b.culprits {
+            match firmlink_on_path(&b.cfg.root, c) {
+                Some(f) if f == *c => {
+                    any_firmlink = true;
+                    println!("  {}  (a firmlink)", lossy(c));
+                }
+                Some(f) => {
+                    any_firmlink = true;
+                    println!("  {}  (inside the firmlink {})", lossy(c), lossy(&f));
+                }
+                None => println!("  {}", lossy(c)),
+            }
+        }
+        if any_firmlink {
+            println!(
+                "A firmlink is a directory that \"..\" does not lead back out of. mtree looks \
+                 up the names it visits after leaving one in the wrong directory, which \
+                 fits this failure. See \"Firmlinks\" in the README."
+            );
+        }
+    }
+    println!(
+        "failure: {}",
+        b.last.as_ref().map_or("", |o| o.first_line.as_str())
+    );
+    println!("exclude file reproducing it: {}", minimal_path.display());
+    println!(
+        "rounds: {} run, {} answered from earlier results, {} elapsed",
+        b.ran,
+        b.cached,
+        b.stamp()
+    );
+}
+
 fn run(cfg: Config) -> BoxResult<()> {
     let base_path = ensure_scan(&cfg)?;
     let mut b = Bisector::new(cfg, &base_path)?;
@@ -574,6 +664,17 @@ fn run(cfg: Config) -> BoxResult<()> {
         top_n,
         b.keep_idx.len()
     );
+    let firmlinks = b.top_level_firmlinks();
+    if !firmlinks.is_empty() {
+        eprintln!(
+            "note: {} top-level entries are firmlinks, directories that \"..\" does not lead \
+             back out of: {}\n      After mtree has walked one, it looks up the names it \
+             visits next in the wrong directory.\n      That alone can make an unrelated \
+             entry fail. See \"Firmlinks\" in the README.",
+            firmlinks.len(),
+            summarize(&firmlinks.iter().map(|f| lossy(f)).collect::<Vec<_>>())
+        );
+    }
 
     eprintln!("\n== baseline ==");
     if !b.test()? {
@@ -614,42 +715,7 @@ fn run(cfg: Config) -> BoxResult<()> {
     }
     fs::write(&minimal_path, &text)?;
 
-    println!("\n==== result ====");
-    if !still_fails {
-        println!(
-            "WARNING: the final selection did not fail when re-run; the failure may be flaky."
-        );
-    }
-    if !b.cfg.keep.is_empty() {
-        println!(
-            "kept in every round: {}",
-            b.cfg
-                .keep
-                .iter()
-                .map(|k| lossy(k))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-    }
-    if b.culprits.is_empty() {
-        println!("no other entries are needed: the failure occurs with only the kept entries.");
-    } else {
-        println!("needed together with the kept entries:");
-        for c in &b.culprits {
-            println!("  {}", lossy(c));
-        }
-    }
-    println!(
-        "failure: {}",
-        b.last.as_ref().map_or("", |o| o.first_line.as_str())
-    );
-    println!("exclude file reproducing it: {}", minimal_path.display());
-    println!(
-        "rounds: {} run, {} answered from earlier results, {} elapsed",
-        b.ran,
-        b.cached,
-        b.stamp()
-    );
+    print_result(&b, still_fails, &minimal_path);
     Ok(())
 }
 

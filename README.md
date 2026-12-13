@@ -94,6 +94,144 @@ the sample mtree exclude file included in this repository
 for use on macOS Catalina systems when running mtree over
 the user data volume 'Macintosh HD - Data'.
 
+### Firmlinks on the Data volume
+
+#### The problem
+
+On macOS Catalina and later, a number of directories on the user data volume
+are *firmlinks*: the system shows each of them in two places at once, for
+example `/Applications` and `/System/Volumes/Data/Applications`. The list is
+in `/usr/share/firmlinks`. It includes `/Applications`, `/Library`, `/Users`,
+`/Volumes`, `/private`, `/usr/local` and a few directories under
+`/System/Library`.
+
+Stepping out of a firmlink with `..` does not lead back to the directory it
+was entered from. For `/System/Volumes/Data/Applications` it leads to `/`:
+
+```zsh
+python3 -c 'import os; os.chdir("/System/Volumes/Data/Applications"); os.chdir(".."); print(os.getcwd())'
+```
+
+```text
+/
+```
+
+mtree walks a tree using relative names, and appears to step back out of
+each directory with `..`. After it has left a firmlink, the names it visits
+next are looked up in the wrong directory. Two things were seen on macOS
+Catalina 10.15.8, with `-x` in use:
+
+- A name that exists only on the data volume fails to resolve. With
+  `/System/Volumes/Data/sw`, mtree stopped with
+  `mtree: sw: No such file or directory`, although `sw` is there and mtree
+  has no trouble with it when run on it alone. `mtree-bisect` narrowed this
+  down to `Applications` and `sw`: the failure happened whenever mtree had
+  walked `Applications` before `sw`.
+- A name that exists in both places silently describes the wrong one. A
+  report of `/System/Volumes/Data` contained
+  `./usr/standalone/i386/SecureBoot.bundle`. That path is on the read-only
+  system volume. The data volume's `usr` holds only `libexec`, `local` and
+  `share`.
+
+So a report of `/System/Volumes/Data` made with a plain `mtree -p` is not
+to be trusted, whether or not mtree reported an error. The report of the
+'Macintosh HD' system volume walks from `/`, and has not been examined for
+this.
+
+#### Checking a report
+
+`duckdb-mtree check` looks at a report of the data volume for signs of the
+problem:
+
+```zsh
+duckdb-mtree check mtree_out/macintosh_hd_data.txt
+```
+
+To check a database, export it into the check:
+
+```zsh
+duckdb-mtree export mtree_duckdb/macintosh_hd_data.duckdb | duckdb-mtree check -
+```
+
+The report is only examined if its header says it was made from
+`/System/Volumes/Data`, because the list of firmlinks describes that volume.
+Use `--assume-data` for a report without such a header. The list is read
+from `/usr/share/firmlinks`. If the report was made on another machine,
+copy that file from it and name it with `--firmlinks <file>`.
+
+It reports:
+
+- the firmlink directories that appear in the report;
+- the first entry that follows one of them, since every entry from there on
+  was looked up after mtree had left a firmlink;
+- entries found where the data volume holds nothing but firmlinks. The
+  directories that lead to a firmlink, such as `usr` for `usr/local`, have
+  no other contents on the data volume, so anything else found there most
+  likely came from the system volume. A stray file placed there by hand would
+  be listed too.
+
+For example (illustrative):
+
+```text
+tree:     /System/Volumes/Data
+entries:  11
+
+firmlink directories in the report: 3
+  Applications  (line 16)
+  Library  (line 22)
+  usr/local  (line 29)
+
+mtree left the firmlink Applications and went on at line 22.
+The 7 entries from there on were looked up after that, and may have
+been resolved in the wrong directory.
+
+entries where the data volume has nothing but firmlinks: 1
+  usr/standalone  (line 33, 2 entries below)
+
+WRONG: the report contains entries that should not exist on the data volume.
+They most likely come from the system volume.
+```
+
+The verdict is one of:
+
+- `OK`: no firmlink directory is followed by other entries in the report.
+- `POSSIBLY AFFECTED`: the walk went through firmlinks. Nothing shows that
+  an entry is wrong, but that cannot be ruled out.
+- `WRONG`: the report contains entries that should not be on the data volume.
+- `Not checked`: the report is not of the data volume.
+
+The exit status is 0 for `OK`, 3 for `POSSIBLY AFFECTED` or `WRONG`, and 4
+when the report was not checked. Any other failure exits with status 1.
+
+`OK` is no proof that the report is right. The check only recognises the
+signs described above.
+
+#### Finding firmlinks on a live volume
+
+`mtree-exclude-disallowed-files` and `mtree-bisect` test every directory
+they scan: a directory is a firmlink if `..` from it does not lead to the
+directory that contains it. This does not rely on the list, so it also finds
+firmlinks nested deeper, such as `usr/local`.
+
+- `mtree-exclude-disallowed-files` lists the firmlinks it found. When the
+  tree is `/System/Volumes/Data`, it also compares them with
+  `/usr/share/firmlinks` and prints the differences. Firmlinks are listed
+  only; they are not added to the exclude file, because they can be read.
+- `mtree-bisect` writes the firmlinks it found to `scan-report.txt` (when it
+  runs the scan), warns at the start if top-level entries are firmlinks, and
+  marks a result that is a firmlink, or lies inside one.
+
+A directory that cannot be searched cannot be tested. The summary line says
+how many.
+
+#### Not solved yet
+
+None of the tools produces a correct report of the data volume yet. The
+approach under consideration is to leave the firmlinks out of the main run
+and to walk each of them as a tree of its own, with `-p` set to the firmlink.
+Until then, treat a plain report of `/System/Volumes/Data` as unreliable and
+use `duckdb-mtree check` on the ones you have.
+
 ### When mtree stops early: `mtree-exclude-disallowed-files`
 
 #### When to use it
@@ -135,7 +273,9 @@ It walks the directory given with `-p` and:
 - reads one byte from every regular file (symbolic links, FIFOs, sockets
   and devices are neither followed nor opened);
 - appends the path of anything it fails to read, or to list if it is a
-  directory, to the exclude file.
+  directory, to the exclude file;
+- notes the directories that are firmlinks (see "Firmlinks on the Data
+  volume" above). It lists them but does not exclude them.
 
 Every kind of read error is recorded in the exclude file, except `ENOENT`
 ("No such file or directory"). A path that the directory listing just
@@ -180,7 +320,7 @@ is updated straight away, so an interrupted run loses nothing.
 ```text
 excluded: ./path/to/unreadable-file (open/read file: Operation not permitted (os error 1))
 excluded: ./path/to/unlistable-dir (list directory: Permission denied (os error 13))
-done: 1234567 files read, 98765 dirs, 2 newly excluded, 5 already excluded, 1 mount points skipped, 0 reported only (ENOENT), 0 not recordable
+done: 1234567 files read, 98765 dirs, 2 newly excluded, 5 already excluded, 1 mount points skipped, 0 reported only (ENOENT), 0 not recordable, 0 firmlinks
 ```
 
 Then run mtree as before, using the extended exclude file:
@@ -402,6 +542,10 @@ unusable and rounds are run afresh.
   excluded by your exclude file.
 - Directories that are mount points are not descended into, as with
   `mtree -x`.
+- If a path in the result is a firmlink, or lies inside one, it is marked
+  as such, with a pointer to "Firmlinks on the Data volume". In that case
+  the failure comes from how mtree behaves after leaving a firmlink, not from
+  the contents of the path.
 - The exit status is 0 when the search finishes, 1 on an error (including a
   baseline that does not fail), and 2 for bad arguments. Run
   `mtree-bisect -h` for a summary of the options.

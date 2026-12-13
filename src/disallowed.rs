@@ -11,6 +11,7 @@
 //! Paths are handled as raw bytes in mtree's "relative to the start
 //! directory" form: `"."` for the root and `"./a/b"` below it.
 
+use crate::firmlinks::{FileId, dotdot_differs, file_id};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -342,6 +343,10 @@ pub struct Stats {
     pub newly_excluded: u64,
     pub report_only: u64,
     pub unrecordable: u64,
+    /// Directories where `..` does not lead back to the parent (firmlinks).
+    pub firmlinks: u64,
+    /// Directories for which that could not be tested.
+    pub firmlink_unchecked: u64,
 }
 
 impl fmt::Display for Stats {
@@ -349,15 +354,21 @@ impl fmt::Display for Stats {
         write!(
             f,
             "{} files read, {} dirs, {} newly excluded, {} already excluded, \
-             {} mount points skipped, {} reported only (ENOENT), {} not recordable",
+             {} mount points skipped, {} reported only (ENOENT), {} not recordable, \
+             {} firmlinks",
             self.files_read,
             self.dirs_visited,
             self.newly_excluded,
             self.skipped_excluded,
             self.skipped_other_fs,
             self.report_only,
-            self.unrecordable
-        )
+            self.unrecordable,
+            self.firmlinks
+        )?;
+        if self.firmlink_unchecked > 0 {
+            write!(f, " ({} could not be checked)", self.firmlink_unchecked)?;
+        }
+        Ok(())
     }
 }
 
@@ -379,11 +390,18 @@ pub fn read_one_byte(path: &Path) -> io::Result<()> {
 }
 
 /// Walks a tree and records unreadable paths in an [`ExcludeFile`].
+///
+/// It also notes the directories where stepping out with `..` does not lead
+/// back to the parent, that is the firmlinks of macOS. Those are only listed
+/// in [`Scanner::firmlink_dirs`]: they are readable, so they are not excluded.
 pub struct Scanner {
     root: PathBuf,
     root_dev: u64,
     pub exclude: ExcludeFile,
     pub stats: Stats,
+    /// Relative paths (`./a/b`) of the directories where `..` does not lead
+    /// back to the parent, in the order the walk found them.
+    pub firmlink_dirs: Vec<Vec<u8>>,
 }
 
 impl Scanner {
@@ -398,6 +416,7 @@ impl Scanner {
             root_dev: root_dev(root)?,
             exclude,
             stats: Stats::default(),
+            firmlink_dirs: Vec::new(),
         })
     }
 
@@ -437,6 +456,22 @@ impl Scanner {
         Ok(())
     }
 
+    /// Record `dir` if stepping out of it with `..` does not lead to its parent.
+    fn note_if_firmlink(&mut self, dir: &Path, rel: &[u8], parent_id: Option<FileId>) {
+        let Some(parent_id) = parent_id else {
+            self.stats.firmlink_unchecked += 1;
+            return;
+        };
+        match dotdot_differs(dir, parent_id) {
+            Ok(true) => {
+                self.firmlink_dirs.push(rel.to_vec());
+                self.stats.firmlinks += 1;
+            }
+            Ok(false) => {}
+            Err(_) => self.stats.firmlink_unchecked += 1,
+        }
+    }
+
     /// Walk the tree, passing every read error to `sink`.
     ///
     /// # Errors
@@ -457,6 +492,8 @@ impl Scanner {
                 }
             };
             self.stats.dirs_visited += 1;
+            // What `..` has to lead back to from each directory listed here.
+            let parent_id = file_id(&dir).ok();
 
             for entry in rd {
                 let entry = match entry {
@@ -491,7 +528,10 @@ impl Scanner {
                     // Never cross a file-system boundary: a directory on a
                     // different device is a mount point; don't descend.
                     match fs::symlink_metadata(&path) {
-                        Ok(md) if md.dev() == self.root_dev => stack.push((path, rel)),
+                        Ok(md) if md.dev() == self.root_dev => {
+                            self.note_if_firmlink(&path, &rel, parent_id);
+                            stack.push((path, rel));
+                        }
                         Ok(_) => self.stats.skipped_other_fs += 1,
                         Err(e) => self.handle(&rel, "stat", &e, sink)?,
                     }
@@ -817,6 +857,10 @@ mod tests {
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(sc.stats.files_read, 3);
         assert_eq!(sc.stats.skipped_excluded, 1);
+        // An ordinary tree has no firmlinks, and every directory could be tested.
+        assert!(sc.firmlink_dirs.is_empty());
+        assert_eq!(sc.stats.firmlinks, 0);
+        assert_eq!(sc.stats.firmlink_unchecked, 0);
         assert_eq!(fs::read(&excl).unwrap(), b"# a comment\n./skipme");
     }
 

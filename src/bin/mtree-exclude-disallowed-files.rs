@@ -11,9 +11,12 @@
 //! Usage: mtree-exclude-disallowed-files -p <path> -X <exclude-file>
 
 // NOTE: `duckdb_mtree` is the library crate name; change it if yours differs.
-use duckdb_mtree::disallowed::{ExcludeFile, Scanner};
+use duckdb_mtree::disallowed::{ExcludeFile, Scanner, lossy};
+use duckdb_mtree::firmlinks::{
+    DATA_VOLUME_ROOT, SYSTEM_FIRMLINKS_FILE, load_firmlinks_file, reconcile,
+};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const NAME: &str = "mtree-exclude-disallowed-files";
@@ -24,7 +27,10 @@ const USAGE: &str = "usage: mtree-exclude-disallowed-files -p <path> -X <exclude
   -X exclude-file  mtree(8) exclude file: loaded, honoured, and appended to
   -h               show this help
 
-Every read error except ENOENT adds the path to the exclude file.";
+Every read error except ENOENT adds the path to the exclude file.
+
+Directories where \"..\" does not lead back to the parent (firmlinks on macOS)
+are listed but not excluded.";
 
 fn parse_args() -> Result<(PathBuf, PathBuf), String> {
     let (mut root, mut excl) = (None, None);
@@ -43,6 +49,42 @@ fn parse_args() -> Result<(PathBuf, PathBuf), String> {
     match (root, excl) {
         (Some(r), Some(x)) => Ok((r, x)),
         _ => Err("both -p and -X are required".into()),
+    }
+}
+
+/// Say which directories are firmlinks, and for the data volume compare that
+/// with the system's list.
+fn report_firmlinks(root: &Path, found: &[Vec<u8>]) {
+    if !found.is_empty() {
+        eprintln!(
+            "firmlinks: {} directories where \"..\" does not lead back to the parent:",
+            found.len()
+        );
+        for d in found {
+            eprintln!("  {}", lossy(d));
+        }
+        eprintln!(
+            "  mtree looks names up in the wrong directory after leaving one of these,\n  \
+             so a plain walk of {} can fail or describe the wrong files.\n  \
+             See \"Firmlinks\" in the README.",
+            root.display()
+        );
+    }
+
+    // The system's list only describes the data volume.
+    if fs::canonicalize(root).is_ok_and(|p| p == Path::new(DATA_VOLUME_ROOT))
+        && let Ok(listed) = load_firmlinks_file(Path::new(SYSTEM_FIRMLINKS_FILE))
+    {
+        let r = reconcile(root, found, &listed);
+        if r.is_exact() {
+            eprintln!("  matches {SYSTEM_FIRMLINKS_FILE}");
+        }
+        for d in &r.detected_only {
+            eprintln!("  found, but not in {SYSTEM_FIRMLINKS_FILE}: {}", lossy(d));
+        }
+        for d in &r.listed_only {
+            eprintln!("  in {SYSTEM_FIRMLINKS_FILE}, but not found: {}", lossy(d));
+        }
     }
 }
 
@@ -78,6 +120,7 @@ fn main() -> ExitCode {
     };
 
     let result = scanner.scan(&mut |issue| eprintln!("{issue}"));
+    report_firmlinks(&root, &scanner.firmlink_dirs);
     eprintln!("done: {}", scanner.stats);
     match result {
         Ok(()) => ExitCode::SUCCESS,
