@@ -32,7 +32,8 @@ pub const COLUMNS: &str = "
     sha1digest      BLOB,
     ripemd160digest BLOB,
     xattrsdigest    BLOB,
-    acldigest       BLOB";
+    acldigest       BLOB,
+    link            VARCHAR";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Row {
@@ -58,6 +59,8 @@ pub struct Row {
     pub ripemd160digest: Option<Vec<u8>>,
     pub xattrsdigest: Option<Vec<u8>>,
     pub acldigest: Option<Vec<u8>>,
+    /// The target of a symbolic link (`link=`), decoded.
+    pub link: Option<String>,
 }
 
 #[derive(Debug)]
@@ -182,6 +185,18 @@ pub fn unvis(s: &str) -> Result<String> {
 // ---------- row construction ----------
 
 pub fn build_row(source_line: u64, path: String, kv: &BTreeMap<String, String>) -> Result<Row> {
+    build_row_with(source_line, path, kv, true)
+}
+
+/// Like [`build_row`]. With `strict` false, a keyword that has no column is
+/// left out instead of being an error, which is only fit for analysis of a
+/// report, never for loading one.
+fn build_row_with(
+    source_line: u64,
+    path: String,
+    kv: &BTreeMap<String, String>,
+    strict: bool,
+) -> Result<Row> {
     let mut r = Row {
         source_line,
         path: Some(path),
@@ -213,11 +228,88 @@ pub fn build_row(source_line: u64, path: String, kv: &BTreeMap<String, String>) 
             "ripemd160digest" => r.ripemd160digest = Some(hex(v)?),
             "xattrsdigest" => r.xattrsdigest = digest_or_none(v)?,
             "acldigest" => r.acldigest = digest_or_none(v)?,
+            "link" => r.link = Some(unvis(v)?),
             // Refuse rather than silently drop data.
-            other => bail!("keyword {other:?} has no column in mtree_entries"),
+            other if strict => bail!("keyword {other:?} has no column in mtree_entries"),
+            _ => {}
         }
     }
     Ok(r)
+}
+
+// ---------- directory stack ----------
+
+/// The directories opened so far while reading a report.
+///
+/// mtree closes each directory it opens with `..`, except that it prints a
+/// directory it recognises as a loop without one. That happens when the data
+/// volume of macOS is reached again from inside the system volume, through
+/// `System/Volumes/Data`. Counting `..` lines alone, every path after that
+/// would be one level too deep.
+///
+/// mtree also writes the real path of each directory in a `# ./a/b` comment,
+/// before the directory and again before its `..`. A comment that names a
+/// directory the stack already holds, with something extra on top of it, drops
+/// what is extra. A comment that does not fit is ignored, so a comment of
+/// someone's own cannot move anything.
+///
+/// [`parse`] and the exporter both use this, which keeps the paths the parser
+/// stores and the names the exporter takes off them in step.
+#[derive(Clone, Debug, Default)]
+struct DirStack {
+    names: Vec<String>,
+    /// The components, `.` first, of the last `# ./a/b` comment not yet used.
+    pending: Option<Vec<String>>,
+}
+
+impl DirStack {
+    /// A comment line, as written in the report.
+    fn note_comment(&mut self, text: &str) {
+        let t = text.trim().trim_start_matches('#').trim();
+        if t == "." || t.starts_with("./") {
+            self.pending = Some(t.split('/').map(str::to_string).collect());
+        }
+    }
+
+    /// Before an entry that is a directory named `name`: the comment before it
+    /// names the directory itself, so what the stack holds must start with
+    /// everything but the last component.
+    fn before_dir(&mut self, name: &str) {
+        if let Some(mut c) = self.pending.take()
+            && c.pop().as_deref() == Some(name)
+            && self.names.starts_with(&c)
+        {
+            self.names.truncate(c.len());
+        }
+    }
+
+    /// Before an entry that is not a directory.
+    fn before_file(&mut self) {
+        self.pending = None;
+    }
+
+    /// On `..`: the comment before it names the directory being closed.
+    /// Returns false if no directory is open.
+    fn close(&mut self) -> bool {
+        if let Some(c) = self.pending.take()
+            && self.names.starts_with(&c)
+        {
+            self.names.truncate(c.len());
+        }
+        self.names.pop().is_some()
+    }
+
+    fn path(&self, name: &str) -> String {
+        if self.names.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}/{name}", self.names.join("/"))
+        }
+    }
+
+    fn push(&mut self, name: String) {
+        self.names.push(name);
+    }
 }
 
 // ---------- parser ----------
@@ -247,10 +339,29 @@ fn apply_unset<'a>(defaults: &mut BTreeMap<String, String>, toks: impl Iterator<
     }
 }
 
+/// Parse a report so that it can be loaded: every keyword must have a column.
+///
+/// # Errors
+///
+/// Fails on a line that does not parse, and on a keyword without a column.
 pub fn parse(text: &str) -> Result<Parsed> {
+    parse_with(text, true)
+}
+
+/// Parse a report for analysis only. Keywords that have no column, such as
+/// `link`, are ignored, so the result must not be loaded into a database.
+///
+/// # Errors
+///
+/// Fails on a line that does not parse.
+pub fn parse_lenient(text: &str) -> Result<Parsed> {
+    parse_with(text, false)
+}
+
+fn parse_with(text: &str, strict: bool) -> Result<Parsed> {
     let physical: Vec<&str> = text.split_terminator('\n').collect();
     let mut defaults: BTreeMap<String, String> = BTreeMap::new();
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack = DirStack::default();
     let mut rows = Vec::new();
     let mut meta = Vec::new();
     let mut i = 0;
@@ -267,6 +378,7 @@ pub fn parse(text: &str) -> Result<Parsed> {
             continue;
         }
         if trimmed.starts_with('#') {
+            stack.note_comment(line);
             meta.push((start, "comment", line.to_string()));
             continue;
         }
@@ -302,10 +414,9 @@ pub fn parse(text: &str) -> Result<Parsed> {
                 if toks.next().is_some() {
                     bail!("line {start}: junk after '..'");
                 }
-                stack
-                    .pop()
-                    .with_context(|| "'..' with empty directory stack")
-                    .with_context(ctx)?;
+                if !stack.close() {
+                    bail!("line {start}: '..' with empty directory stack");
+                }
                 rows.push(Row {
                     source_line: start,
                     ..Default::default()
@@ -323,13 +434,21 @@ pub fn parse(text: &str) -> Result<Parsed> {
                 }
                 // A name containing '/' is a full path and doesn't touch the stack.
                 let full = name.contains('/');
-                let path = if full || stack.is_empty() {
+                let is_dir = kv.get("type").map(String::as_str) == Some("dir");
+                if !full {
+                    if is_dir {
+                        stack.before_dir(&name);
+                    } else {
+                        stack.before_file();
+                    }
+                }
+                let path = if full {
                     name.clone()
                 } else {
-                    format!("{}/{}", stack.join("/"), name)
+                    stack.path(&name)
                 };
-                let row = build_row(start, path, &kv).with_context(ctx)?;
-                if !full && row.entry_type.as_deref() == Some("dir") {
+                let row = build_row_with(start, path, &kv, strict).with_context(ctx)?;
+                if !full && is_dir {
                     stack.push(name);
                 }
                 rows.push(row);
@@ -377,7 +496,8 @@ pub fn load(parsed: &Parsed, db_path: &str, stage_path: &str) -> Result<()> {
                     r.sha1digest,
                     r.ripemd160digest,
                     r.xattrsdigest,
-                    r.acldigest
+                    r.acldigest,
+                    r.link
                 ])?;
             }
             app.flush()?;
@@ -471,13 +591,19 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 
 /// Encode a name the way mtree prints it: printable ASCII is kept as is;
 /// everything else (control characters, every byte of non-ASCII UTF-8, space,
-/// tab, newline, backslash and `#`) becomes a three-digit octal escape.
-/// Inverse of [`unvis`].
+/// tab, newline, backslash, `#`, and the glob characters `*`, `?` and `[`)
+/// becomes a three-digit octal escape. `]` is kept. Inverse of [`unvis`].
+///
+/// `*` and `[` are confirmed by a report of a whole volume, where they are
+/// escaped anywhere in a name and `]` never is. `?` belongs to the same group
+/// in mtree but does not occur in that report.
 pub fn vis_name(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
         match b {
-            b' ' | b'\t' | b'\n' | b'\\' | b'#' => out.push_str(&format!("\\{b:03o}")),
+            b' ' | b'\t' | b'\n' | b'\\' | b'#' | b'*' | b'?' | b'[' => {
+                out.push_str(&format!("\\{b:03o}"));
+            }
             0x21..=0x7e => out.push(b as char),
             _ => out.push_str(&format!("\\{b:03o}")),
         }
@@ -524,8 +650,18 @@ fn digest_keyword(kw: &mut Vec<String>, key: &str, row: &Option<Vec<u8>>, def: &
 ///
 /// The order of the keywords seen in the sample reports (type, mode, nlink,
 /// size, time, cksum, md5digest, sha1digest, ripemd160digest, btime, atime,
-/// ctime, ptime, inode) is confirmed. Where `uid`, `gname`, `gid`, `flags`,
-/// `xattrsdigest` and `acldigest` go is taken from the order of the `/set` line.
+/// ctime, ptime, inode) is confirmed. So is the order in a report of a whole
+/// volume, 710,800 entries from macOS Catalina, where no two keywords ever
+/// came in both orders:
+///
+/// type, uid, gname, gid, mode, nlink, size, time, link, flags, btime, atime,
+/// ctime, ptime, inode
+///
+/// That report has no `cksum`, digests, `xattrsdigest` or `acldigest`. `flags`
+/// is therefore only known to come between `time`/`link` and `btime`, and it is
+/// written after the digests, where `link` also is (an entry never has both).
+/// Where `xattrsdigest` and `acldigest` go is taken from the order of the
+/// `/set` line, which is not the order of the entries for `flags`.
 fn keywords(r: &Row, def: &Row) -> Vec<String> {
     let mut kw = Vec::new();
     if let Some(v) = changed(&r.entry_type, &def.entry_type) {
@@ -546,9 +682,6 @@ fn keywords(r: &Row, def: &Row) -> Vec<String> {
     if let Some(v) = changed(&r.nlink, &def.nlink) {
         kw.push(format!("nlink={v}"));
     }
-    if let Some(v) = changed(&r.flags, &def.flags) {
-        kw.push(format!("flags={v}"));
-    }
     digest_keyword(&mut kw, "xattrsdigest", &r.xattrsdigest, &def.xattrsdigest);
     digest_keyword(&mut kw, "acldigest", &r.acldigest, &def.acldigest);
     if let Some(v) = changed(&r.size, &def.size) {
@@ -568,6 +701,12 @@ fn keywords(r: &Row, def: &Row) -> Vec<String> {
     }
     if let Some(v) = changed(&r.ripemd160digest, &def.ripemd160digest) {
         kw.push(format!("ripemd160digest={}", hex_encode(v)));
+    }
+    if let Some(v) = changed(&r.link, &def.link) {
+        kw.push(format!("link={}", vis_name(v)));
+    }
+    if let Some(v) = changed(&r.flags, &def.flags) {
+        kw.push(format!("flags={v}"));
     }
     if let Some(v) = changed(&r.btime_ns, &def.btime_ns) {
         kw.push(format!("btime={}", format_ns(*v)));
@@ -623,7 +762,7 @@ struct Renderer<W: Write> {
     defaults: BTreeMap<String, String>,
     /// `defaults` decoded into a Row; rebuilt lazily after a `/set` or `/unset`.
     default_row: Option<Row>,
-    stack: Vec<String>,
+    stack: DirStack,
 }
 
 impl<W: Write> Renderer<W> {
@@ -632,12 +771,15 @@ impl<W: Write> Renderer<W> {
             out,
             defaults: BTreeMap::new(),
             default_row: None,
-            stack: Vec::new(),
+            stack: DirStack::default(),
         }
     }
 
     /// A comment, blank line, `/set` or `/unset`. Written back verbatim.
     fn meta(&mut self, kind: &str, text: &str) -> Result<()> {
+        if kind == "comment" {
+            self.stack.note_comment(text);
+        }
         if kind == "set" || kind == "unset" {
             let logical = join_continuations(text);
             let mut toks = logical.split_ascii_whitespace();
@@ -655,16 +797,41 @@ impl<W: Write> Renderer<W> {
 
     /// Split a stored path back into the name as written in the report, and
     /// whether that name was a full path (contained a '/').
-    fn split_name(&self, path: &str) -> (String, bool) {
-        if !self.stack.is_empty() {
-            let prefix = self.stack.join("/");
-            if let Some(rest) = path
-                .strip_prefix(prefix.as_str())
-                .and_then(|r| r.strip_prefix('/'))
-                && !rest.contains('/')
-            {
-                return (rest.to_string(), false);
+    ///
+    /// This does what [`parse`] did on the way in, so that when the stack has
+    /// to be put right from a comment first, it is put right the same way.
+    fn split_name(&mut self, path: &str, is_dir: bool) -> (String, bool) {
+        let nested = |names: &[String]| -> Option<String> {
+            if names.is_empty() {
+                return None;
             }
+            let prefix = names.join("/");
+            path.strip_prefix(prefix.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+                .filter(|rest| !rest.contains('/'))
+                .map(str::to_string)
+        };
+        if self.stack.pending.is_some() {
+            let mut trial = self.stack.clone();
+            if is_dir {
+                trial.before_dir(path.rsplit('/').next().unwrap_or(path));
+            } else {
+                trial.before_file();
+            }
+            if let Some(name) = nested(&trial.names) {
+                self.stack = trial;
+                return (name, false);
+            }
+            // Not a name relative to the stack. If it is a plain name, the
+            // stack was at the top level.
+            if !path.contains('/') {
+                self.stack = trial;
+                return (path.to_string(), false);
+            }
+            return (path.to_string(), true);
+        }
+        if let Some(name) = nested(&self.stack.names) {
+            return (name, false);
         }
         (path.to_string(), path.contains('/'))
     }
@@ -672,7 +839,7 @@ impl<W: Write> Renderer<W> {
     /// An entry row, or a `..` row (a row without a path).
     fn entry(&mut self, row: &Row) -> Result<()> {
         let Some(path) = row.path.as_deref() else {
-            self.stack.pop();
+            self.stack.close();
             writeln!(self.out, "..")?;
             return Ok(());
         };
@@ -683,8 +850,8 @@ impl<W: Write> Renderer<W> {
             );
         }
         let kws = keywords(row, self.default_row.as_ref().unwrap());
-        let (name, full) = self.split_name(path);
         let is_dir = row.entry_type.as_deref() == Some("dir");
+        let (name, full) = self.split_name(path, is_dir);
         let indent = if is_dir { 0 } else { 4 };
         self.out
             .write_all(layout_entry(indent, &vis_name(&name), &kws).as_bytes())?;
@@ -739,7 +906,7 @@ const EXPORT_SQL: &str = "
            e.size, e.flags, e.inode, e.cksum,
            e.mtime_ns, e.btime_ns, e.atime_ns, e.ctime_ns, e.ptime_ns,
            e.md5digest, e.sha1digest, e.ripemd160digest,
-           e.xattrsdigest, e.acldigest
+           e.xattrsdigest, e.acldigest, e.link
     FROM mtree_entries e
     FULL OUTER JOIN mtree_lines l ON e.source_line = l.source_line
     ORDER BY line";
@@ -783,6 +950,7 @@ pub fn export<W: Write>(db_path: &str, out: W) -> Result<()> {
                 ripemd160digest: row.get(21)?,
                 xattrsdigest: row.get(22)?,
                 acldigest: row.get(23)?,
+                link: row.get(24)?,
             };
             r.entry(&entry).with_context(|| format!("line {line}"))?;
         }

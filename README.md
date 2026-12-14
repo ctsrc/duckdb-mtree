@@ -131,7 +131,11 @@ Catalina 10.15.8, with `-x` in use:
   report of `/System/Volumes/Data` contained
   `./usr/standalone/i386/SecureBoot.bundle`. That path is on the read-only
   system volume. The data volume's `usr` holds only `libexec`, `local` and
-  `share`.
+  `share`. In the same report the entry `System/Volumes/Data` has the same
+  inode as the report's own root directory `.`: mtree had walked into the
+  system volume's `/System`, found the data volume mounted in it, and
+  recognised a loop. (Of the 710,800 entries of that report, 473,941 were
+  under `System`.)
 
 So a report of `/System/Volumes/Data` made with a plain `mtree -p` is not
 to be trusted, whether or not mtree reported an error. The report of the
@@ -153,6 +157,10 @@ To check a database, export it into the check:
 duckdb-mtree export mtree_duckdb/macintosh_hd_data.duckdb | duckdb-mtree check -
 ```
 
+`check` only reads the structure of the report, so it also reads reports that
+`import` would refuse. Keywords for which the database has no column are
+ignored.
+
 The report is only examined if its header says it was made from
 `/System/Volumes/Data`, because the list of firmlinks describes that volume.
 Use `--assume-data` for a report without such a header. The list is read
@@ -168,7 +176,15 @@ It reports:
   directories that lead to a firmlink, such as `usr` for `usr/local`, have
   no other contents on the data volume, so anything else found there most
   likely came from the system volume. A stray file placed there by hand would
-  be listed too.
+  be listed too. The total of these entries and everything below them is
+  given as a share of the report.
+
+mtree does not write a closing `..` after a directory it recognises as a
+loop, such as the `System/Volumes/Data` above. A reader that counts `..` lines
+then places every later entry one level too deep. `duckdb-mtree` takes the real
+path from the `# ./path` comments that mtree writes before each directory and
+before its `..`, so neither `check` nor the paths in the database are thrown
+off. See "Paths" below.
 
 For example (illustrative):
 
@@ -187,6 +203,7 @@ been resolved in the wrong directory.
 
 entries where the data volume has nothing but firmlinks: 1
   usr/standalone  (line 33, 2 entries below)
+  together with what is below them: 3 of 11 entries (27.2%)
 
 WRONG: the report contains entries that should not exist on the data volume.
 They most likely come from the system volume.
@@ -571,6 +588,35 @@ duckdb-mtree \
   mtree_duckdb/macintosh_hd_data.duckdb
 ```
 
+### Keywords and the database
+
+Every keyword in a report needs a column in the table `mtree_entries`. A
+keyword without one makes the import fail, so that nothing is dropped without
+notice. The target of a symbolic link, `link=`, is stored decoded in the
+column `link`.
+
+The table gained that column after the first versions. A database made by an
+earlier version has no `link` column, and `export` fails on it with a message
+about that column. Import the report again to get a new database.
+
+### Paths
+
+The column `path` holds the path of each entry from the root of the report,
+for example `./System/Volumes/Data`.
+
+The path is built from the directories opened so far, and each `..` closes
+one. mtree does not always close a directory it has opened: it prints a
+directory it recognises as a loop without a `..`. In a report of the macOS
+data volume that happens at `System/Volumes/Data`, which is the volume's own
+root. mtree also writes the real path of each directory in a `# ./a/b`
+comment, before the directory and again before its `..`. When such a comment
+names a directory that is open, with more open on top of it, what is on top is
+dropped. A comment that does not fit is ignored.
+
+Without that, every entry after the loop would get a path one level too deep,
+for example `./System/Users` for `./Users`. The export takes the names off the
+paths in the same way, so the text it writes is the same either way.
+
 ## Exporting a DuckDB database back to an mtree report
 
 ```zsh
@@ -585,7 +631,13 @@ duckdb-mtree export mtree_duckdb/macintosh_hd.duckdb macintosh_hd_roundtrip.txt
 
 The database does not store the text of entry lines, so they are regenerated:
 keywords that match the `/set` defaults in effect are left out, names are
-vis(3)-encoded, and lines are padded and wrapped the way mtree does it.
+vis(3)-encoded, and lines are padded and wrapped the way mtree does it. The
+keywords come in the order mtree writes them: `type`, `uid`, `gname`, `gid`,
+`mode`, `nlink`, `size`, `time`, then the checksums and digests, `link`,
+`flags`, `btime`, `atime`, `ctime`, `ptime` and `inode`. Most of this order was
+checked against a report of a whole volume with 710,800 entries. That report
+had no checksums or digests, so the place of `flags` relative to them, and of
+`xattrsdigest` and `acldigest` (written after `nlink`), is not confirmed.
 Comments, blank lines, `/set` and `/unset` lines are stored verbatim.
 
 For reports written by the macOS mtree with the options shown above, the
@@ -646,10 +698,16 @@ cargo test --release
 ```
 
 The roundtrip tests in `src/tests/` load each of `testdata/mtree_out/a.txt`,
-`b.txt` and `b_surfer.txt` into `testdata/mtree_duckdb/<name>.duckdb` (staged
+`b.txt`, `b_surfer.txt` and `loop_and_links.txt` into
+`testdata/mtree_duckdb/<name>.duckdb` (staged
 through `<name>_staged.parquet`), export that database again, and require the
 result to equal the original report exactly. They replace any database and
 Parquet files already in `testdata/mtree_duckdb/`.
+
+`loop_and_links.txt` is an excerpt, copied line for line, of a report of a
+macOS Catalina data volume. It has symbolic links and a directory that mtree
+printed without a closing `..`. `src/tests/paths.rs` tests it, and a few other
+things, without a database.
 
 ## Read-only system volume and user data volume on macOS
 

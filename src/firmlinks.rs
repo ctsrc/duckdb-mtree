@@ -296,8 +296,8 @@ pub fn check(parsed: &Parsed, firmlinks: &[Firmlink], assume_data: bool) -> Chec
     let applicable = assume_data || tree.as_deref() == Some(DATA_VOLUME_ROOT);
 
     // (source line, path, entry type) of every entry, in report order. The
-    // report's own first entry is the directory `.`, which makes the parser
-    // give every path a leading `./`; it is taken off to match the list.
+    // report's own first entry is the directory `.`, which gives every path a
+    // leading `./`; it is taken off to match the list.
     let rows: Vec<(u64, &str, Option<&str>)> = parsed
         .rows
         .iter()
@@ -383,6 +383,12 @@ pub fn check(parsed: &Parsed, firmlinks: &[Firmlink], assume_data: bool) -> Chec
 }
 
 impl CheckReport {
+    /// How many entries are among the intruders or below them.
+    #[must_use]
+    pub fn intruder_entries(&self) -> usize {
+        self.intruders.iter().map(|i| 1 + i.below).sum()
+    }
+
     #[must_use]
     pub const fn verdict(&self) -> Verdict {
         if !self.applicable {
@@ -457,6 +463,15 @@ impl fmt::Display for CheckReport {
             if self.intruders.len() > MAX_LISTED {
                 writeln!(f, "  ... and {} more", self.intruders.len() - MAX_LISTED)?;
             }
+            let n = self.intruder_entries();
+            let tenths = n * 1000 / self.entries.max(1);
+            writeln!(
+                f,
+                "  together with what is below them: {n} of {} entries ({}.{}%)",
+                self.entries,
+                tenths / 10,
+                tenths % 10
+            )?;
         }
 
         let verdict = match self.verdict() {
@@ -675,6 +690,7 @@ sw              type=dir
         assert_eq!(r.intruders.len(), 1);
         assert_eq!(r.intruders[0].path, "usr/standalone");
         assert_eq!(r.intruders[0].below, 1); // usr/standalone/boot
+        assert_eq!(r.intruder_entries(), 2);
 
         let text = r.to_string();
         assert!(text.contains("WRONG"), "{text}");
@@ -723,6 +739,69 @@ sw              type=dir
             Verdict::NotApplicable
         );
         assert_eq!(check(&parsed, &list(), true).verdict(), Verdict::Wrong);
+    }
+
+    /// What mtree writes when it meets a loop: `Data` is the volume's own root,
+    /// printed without a `..` of its own. The directories that follow are
+    /// siblings of `Volumes`, not of `Data`.
+    const REPORT_LOOP: &str = "\
+#\t   tree: /System/Volumes/Data
+# .
+/set type=file
+.               type=dir
+# ./System
+System          type=dir
+# ./System/Volumes
+Volumes         type=dir
+Data            type=dir
+# ./System/Volumes
+..
+
+# ./System/iOSSupport
+iOSSupport      type=dir
+# ./System/iOSSupport
+..
+
+# ./System
+..
+
+# ./Users
+Users           type=dir
+    .localized
+# ./Users
+..
+
+# ./usr
+usr             type=dir
+# ./usr/local
+local           type=dir
+# ./usr/local
+..
+
+# ./usr/standalone
+standalone      type=dir
+# ./usr/standalone
+..
+
+# ./usr
+..
+
+..
+";
+
+    #[test]
+    fn the_check_finds_firmlinks_after_a_loop() {
+        let r = check(&parse(REPORT_LOOP).unwrap(), &list(), false);
+        let present: Vec<&str> = r.present.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(present, ["Users", "usr/local"]);
+        let intruders: Vec<&str> = r.intruders.iter().map(|i| i.path.as_str()).collect();
+        // `System/Volumes` and `System/iOSSupport` do not belong under `System`
+        // on a data volume, and `usr/standalone` does not belong under `usr`.
+        assert_eq!(
+            intruders,
+            ["System/Volumes", "System/iOSSupport", "usr/standalone"]
+        );
+        assert_eq!(r.verdict(), Verdict::Wrong);
     }
 
     #[test]

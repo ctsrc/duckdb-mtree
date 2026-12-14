@@ -1,0 +1,101 @@
+#	   user: erikn
+#	machine: C1MK2PE0DTY3.local
+#	   tree: /System/Volumes/Data
+#	   date: Sun Dec 13 11:21:22 2026
+
+# .
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=sunlnk,hidden
+.               type=dir nlink=20 size=640 time=1796223770.048408297 \
+                flags=sunlnk btime=1604074074.000000000 \
+                ctime=1796223770.048408297 ptime=1796160340.624065928 \
+                inode=1152921500311879682
+    .TempReceipt.bom \
+                mode=0644 size=1727102 time=1796161983.938677549 flags=none \
+                btime=1796161960.413911343 atime=1796161984.534948366 \
+                ctime=1796161984.536076866 ptime=1796161984.534948366 \
+                inode=939
+# ./Applications
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=none
+Applications    type=dir gname=admin gid=80 mode=0775 nlink=7 size=224 \
+                time=1796223518.698723899 flags=sunlnk \
+                btime=1604074075.000000000 ctime=1796223518.698723899 \
+                ptime=1796223496.569298754 inode=91788
+# ./Applications/Safari.app
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=restricted
+Safari.app      type=dir nlink=3 size=96 time=1796223041.822321000 \
+                btime=1598951871.000000000 ctime=1796223518.659701538 \
+                ptime=1796223518.659675218 inode=21932
+# ./Applications/Safari.app/Contents
+Contents        type=dir nlink=10 size=320 time=1796222901.244505928 \
+                btime=1598952227.000000000 ctime=1796222901.244505928 \
+                ptime=1796162004.658302198 inode=21933
+# ./Applications/Safari.app/Contents/MacOS
+MacOS           type=dir nlink=4 size=128 time=1796222900.577397552 \
+                btime=1604076517.000000000 ctime=1796222900.577397552 \
+                ptime=1796162004.661075688 inode=21937
+    Safari      size=53392 time=1660780749.000000000 \
+                flags=restricted,compressed btime=1660780749.000000000 \
+                atime=1660780749.000000000 ctime=1796222900.577397485 \
+                ptime=1796222900.577379679 inode=69745
+    SafariForWebKitDevelopment \
+                type=link size=68 time=1796222891.461155130 \
+                link=/Library/Application\040Support/Apple/Safari/SafariForWebKitDevelopment \
+                btime=1796222891.461155130 ctime=1796222900.576597127 \
+                inode=69744
+# ./Applications/Safari.app/Contents/MacOS
+..
+
+
+# ./Applications/Safari.app/Contents
+..
+
+# ./Applications/Safari.app
+..
+
+
+# ./Applications
+..
+
+
+# ./System
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=restricted
+System          type=dir nlink=3 size=96 time=1591421540.000000000 \
+                btime=1591421540.000000000 ctime=1796223496.016123449 \
+                ptime=1796161886.735450937 inode=88947
+# ./System/Volumes
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=sunlnk
+Volumes         type=dir nlink=3 size=96 time=1591401240.000000000 \
+                flags=restricted btime=1591401240.000000000 \
+                ctime=1796161747.545527581 ptime=1796161747.545225081 \
+                inode=1152921500312310411
+Data            type=dir nlink=20 size=640 time=1796223770.048408297 \
+                btime=1604074074.000000000 ctime=1796223770.048408297 \
+                ptime=1796160340.624065928 inode=1152921500311879682
+# ./System/Volumes
+..
+
+
+# ./System/iOSSupport
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=restricted
+iOSSupport      type=dir nlink=5 size=160 time=1604074108.000000000 \
+                btime=1604074108.000000000 ctime=1796161771.756463033 \
+                ptime=1796161747.545658502 inode=1152921500312310413
+# ./System/iOSSupport
+..
+
+# ./System
+..
+
+
+# ./Users
+/set type=file uid=0 gname=wheel gid=0 mode=0644 nlink=1 flags=none
+Users           type=dir gname=admin gid=80 mode=0755 nlink=5 size=160 \
+                time=1604073876.000000000 flags=sunlnk \
+                btime=1604073876.000000000 ctime=1796223497.966748895 \
+                ptime=1796162004.653250516 inode=21925
+# ./Users
+..
+
+
+..
+

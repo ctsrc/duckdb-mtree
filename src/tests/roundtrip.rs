@@ -12,7 +12,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const SAMPLES: [&str; 3] = ["a", "b", "b_surfer"];
+const SAMPLES: [&str; 4] = ["a", "b", "b_surfer", "loop_and_links"];
 
 fn testdata() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
@@ -98,6 +98,13 @@ fn roundtrip_b() {
 #[test]
 fn roundtrip_b_surfer() {
     db_roundtrip("b_surfer");
+}
+
+/// Symbolic links (the `link` column) and a directory that mtree prints
+/// without a closing `..`.
+#[test]
+fn roundtrip_loop_and_links() {
+    db_roundtrip("loop_and_links");
 }
 
 /// Same check without DuckDB in the middle, which separates a bug in the text
