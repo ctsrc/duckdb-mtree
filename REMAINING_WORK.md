@@ -10,7 +10,8 @@ Labels used below: **[observed]** seen on the machine, **[inferred]** follows fr
 | `duckdb-mtree` import / export / roundtrip | Parse → render of a real 211,790,250-byte, 3.96 M-line, 710,800-entry data-volume report is byte-identical (tested without DuckDB, in a stub crate). The DuckDB-touching edits for the new `link` column were **not compiled or run** (bundled DuckDB would not build in the sandbox). |
 | `duckdb-mtree check` | Done. Flags firmlink damage in a data-volume report. Verdict on the real report: `WRONG`, exit 3. |
 | `mtree-exclude-disallowed-files`, `mtree-bisect` | Done and tested against a fake `mtree` on Linux. Firmlink detection has only been tested with symlink stand-ins. |
-| A **correct** report of the data volume | **Not possible with the tools yet.** This is the main remaining item (W2). |
+| `mtree-segments` | Written (W2). Tested on Linux only: directories stand in for firmlinks, a shell script for mtree (49 tests without DuckDB pass: `cargo test --lib -- --skip roundtrip_` against a type-only stub of the `duckdb` crate). The SQL it writes was run in Python DuckDB 2.0.1 (the crate bundles 1.x). **Never run on a Mac, never run against real firmlinks.** |
+| A **correct** report of the data volume | **Possible in principle with `mtree-segments`, not yet produced or verified.** The acceptance checks of W2 are still to be run. |
 
 ## 1. Known issues, with repro
 
@@ -73,16 +74,37 @@ Applies only to reports whose header says `tree: /System/Volumes/Data` (else exi
    sudo target/release/mtree-exclude-disallowed-files -p /System/Volumes/Data/ -X <copy of exclude file>
    ```
    Expect `firmlinks: N directories …` then `matches /usr/share/firmlinks`. Any "found, but not in" / "in …, but not found" line means the detection or the list is wrong; send the output.
-4. `mtree-bisect` top-level warning (`note: N top-level entries are firmlinks …`): never exercised on Linux.
+4. `mtree-segments --plan-only` and the full run: W2.
+5. `mtree-bisect` top-level warning (`note: N top-level entries are firmlinks …`): never exercised on Linux.
 
 ### W2. Produce a correct data-volume report (P1, the point of the whole effort)
+**Status: implemented as `mtree-segments` (`src/segments.rs`, `src/bin/mtree-segments.rs`); not run on a Mac.** Usage is in the README.
 - **Motivation:** K1 and K2. Without it every Data-volume database is untrustworthy, whatever the loader does.
-- **Approach:** main run with every firmlink excluded (`./Applications`, `./Library`, … and nested ones: `./usr/local`, `./usr/libexec/cups`, `./usr/share/snmp`, `./System/Library/Caches` and the other `System/Library/*` entries, `./System/Library/CoreServices/CoreTypes.bundle/Contents/Library`), then one run per firmlink with `-p /System/Volumes/Data/<target>`. Inside a segment `..` never leaves a firmlink. Take targets from `/usr/share/firmlinks`, cross-checked with the `..` test (`firmlinks::reconcile`).
-- **Exclude files per segment:** patterns are relative to the start directory, so `./private/var/db/SystemKey` becomes `./var/db/SystemKey` for the `private` segment; patterns without `/` carry over; patterns for other segments are dropped. Nested firmlinks must be excluded from their parent segment.
-- **Open detail, now answered:** mtree prints the start directory as an entry (`# .` then `.  type=dir …`, confirmed in the real report). A firmlink's own entry (mode, times, inode) therefore comes from its segment's `.` row, because the main run must exclude it (entering it, even with all children excluded, triggers K2).
-- **Storage decision (pending):** one database per segment plus a generated SQL file that `ATTACH`es them and builds a combined view with full paths **(recommended; no schema change)**, versus a `segment` column in `mtree_entries` (changes `COLUMNS`, `Row`, export; `source_line` collides across segments).
-- **Open questions:** should the tool run mtree itself or only emit a plan and the commands? Segments are big (`Users` ≈ 107 k entries, `private`, `Library`), so make them resumable. `Volumes` and `private/var/vm` contain mount points (`-x`). Check that a segment run is not affected by K3 (the system-volume loop should not occur).
-- **Acceptance:** `duckdb-mtree check` on the main report is `OK` (no firmlinks present); every segment's `.` inode equals the inode of the firmlink as `stat` shows it on the Data volume; the combined view has no entry under `System/` or `usr/` that `ls` on the Data volume does not show.
+- **What was built:** a scan (`Scanner` with the new `prune_firmlinks`) finds the firmlinks by the `..` test and walks each as a segment of its own, nested ones included. Every segment has its own exclude file (the user's patterns rewritten for the segment, plus what the scan found unreadable). mtree is then run over `main` with the firmlinks excluded and over each firmlink with `-p <root>/<firmlink>`. All state is in a work directory and every step resumes. `--plan-only` stops after the scan.
+- **Decisions taken** (the open questions of the previous version):
+  - *Runs mtree itself*, and also has `--plan-only`.
+  - *Storage: one database per segment plus a generated `combine.sql`* (the recommended option; no schema change, no `COLUMNS`/`Row`/export change). `combine.sql` attaches the databases read-only and defines the temp view `mtree_all` (column `segment`, full `path`). `source_line` is unique only with `segment`. `import.sh` imports each report. Change this if you prefer a `segment` column in `mtree_entries`.
+  - *Firmlink's own entry* comes from its segment's `.` row (as found earlier); the main report does not contain it.
+  - *Resumable*: per segment `scan.done` and `report.mtree`; a failed run leaves only `report.mtree.partial` and `stderr.txt`.
+  - *Exclude patterns*: components of a pattern with `/` are matched against the segment's path one by one; patterns without `/` carry over (`derive_patterns`, tested).
+- **Still to do on the Mac (acceptance):**
+  1. `sudo target/release/mtree-segments --plan-only -p /System/Volumes/Data/ -X <copy of exclude file> -w w -- mtree -c -x -K inode,type`. Expect 1 + (number of firmlinks) segments, and `the firmlinks found match /usr/share/firmlinks`. Any "found, but not in" / "in …, but not found" line is a bug in the detection or in the list.
+  2. The full run with the README `-K` list. The tool itself checks that every segment's `.` inode equals what `stat` shows for the firmlink and that the main report is `OK` under `check`; exit 3 means one of these failed.
+  3. The third criterion, by hand: the combined view has no entry under `System/` or `usr/` that `ls -A /System/Volumes/Data/System` / `…/usr` does not show.
+  4. For scale: the earlier wrong report had 710,800 entries, 473,941 of them under `System`, which really holds only `Library`. The combined view should have clearly fewer entries under `System/` and a different total; compare the per-top-level counts with the figures in K1.
+- **Unverified assumptions behind it** (all **[inferred]** from K1–K3, none observed):
+  - Inside a segment started with `-p <Data>/<firmlink>` mtree never steps out of the firmlink. If the report of a segment still shows system-volume content, the premise of the whole approach is wrong; send the report and `ls -A`.
+  - Excluding a firmlink from the main run avoids K2. K2 was reproduced only with the firmlink entered, with all its children excluded; excluding the entry itself was not tried.
+  - K3 (walk of the system volume despite `-x`) does not recur: a segment cannot reach `System/Volumes/Data`.
+  - mtree prints a firmlink's inode in the `.` row the way `stat` shows it. If not, the check reports `WRONG` for every segment; compare by hand before believing it.
+  - A main report with the firmlinks left out passes `check` as `OK`: tested only on a hand-made report (`a_report_of_the_main_segment_is_clean`); the real Data volume may have other entries in `usr`, `System/Library` that `check` calls intruders.
+- **Known limits:**
+  - The scan reads a byte of every file, as in K6, so a full run costs the 22–24 min of the scan plus the mtree runs. It runs once; a finished scan is not repeated.
+  - A directory that cannot be tested for `..` counts as an ordinary directory (the scan's summary says how many). If that hides a firmlink, mtree meets it inside a segment.
+  - Segments run one after another.
+  - Names that are not valid UTF-8 in a *firmlink* path fail `combine_sql`; they cannot occur on the real list.
+  - `import.sh` and the importer were not run (W1.1 applies).
+  - If the exclude file or the volume changes, delete the work directory or the `scan.done` / `report.mtree` of the segment: finished steps are never checked for staleness.
 
 ### W3. Old databases (P2)
 Choose: leave as is (documented in the README), or add a migration (`ALTER TABLE mtree_entries ADD COLUMN link VARCHAR`) or a tolerant `EXPORT_SQL`. Paths of loop reports cannot be repaired in place; those need re-import.
@@ -112,15 +134,15 @@ Document the peeling procedure (K7); an `--also-exclude` option instead of editi
 Confirm that mtree steps back with `..` and where `-x` fails: `sudo fs_usage -w -f filesys mtree …` or `dtruss` on the two-entry repro of K2, look for `chdir`. Then file a report with Apple using `bisect_work/minimal.exclude`. Unknown whether later macOS versions behave the same.
 
 ### W10. Housekeeping
-- README: rewrite "Not solved yet" after W2; document peeling (K7).
-- README has no trailing newline.
-- Pre-existing strict-clippy findings: `bail!("{}", USAGE)` at `duckdb-mtree.rs` lines 62 and 82, plus those in `lib.rs`.
+- README: "Not solved yet" is rewritten and `mtree-segments` is documented; revisit both once W2 has been run on the Mac. Peeling (K7) is still undocumented.
+- README had no trailing newline: fixed.
+- New code (`segments.rs`, `mtree-segments.rs`, `tests/segments.rs`) is clean under `clippy::pedantic` and `clippy::nursery` (Rust 1.97.1); `lib.rs` and the older binaries were not re-run. Pre-existing strict-clippy findings: `bail!("{}", USAGE)` at `duckdb-mtree.rs` lines 62 and 82, plus those in `lib.rs`.
 - Run the DuckDB tests in CI; the sandbox cannot build bundled DuckDB.
 - Behaviour on file names that are not valid UTF-8 (a whole volume can have them): check what `unvis` does **[unverified]**.
 - Keywords other than those in `build_row` (for example `sha256digest`) fail the import by design.
 
 ## 3. Suggested order
-W1 → W4 (can run in parallel, both need only the Mac) → W2 → W5 → W3 / W6 / W7 → W8–W10.
+W1 → W4 (can run in parallel, both need only the Mac) → W2 (the acceptance checks; the code is written) → W5 → W3 / W6 / W7 → W8–W10.
 
 ## 4. Where things are
-`src/disallowed.rs` (scanner, exclude file, ddmin), `src/firmlinks.rs` (list, `..` test, `check`), `src/lib.rs` (parse, `DirStack`, render, load, export), `src/bin/{duckdb-mtree,mtree-exclude-disallowed-files,mtree-bisect}.rs`, `src/tests/{roundtrip,paths}.rs`, `testdata/mtree_out/loop_and_links.txt` (real excerpt: symlinks and the loop).
+`src/disallowed.rs` (scanner, exclude file, ddmin), `src/firmlinks.rs` (list, `..` test, `check`), `src/segments.rs` (segments: pattern derivation, scan, run, verify, SQL, import script), `src/lib.rs` (parse, `DirStack`, render, load, export), `src/bin/{duckdb-mtree,mtree-exclude-disallowed-files,mtree-bisect,mtree-segments}.rs`, `src/tests/{roundtrip,paths,segments}.rs`, `testdata/mtree_out/loop_and_links.txt` (real excerpt: symlinks and the loop).

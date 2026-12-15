@@ -804,6 +804,33 @@ standalone      type=dir
         assert_eq!(r.verdict(), Verdict::Wrong);
     }
 
+    /// The report that `mtree-segments` makes of the main segment: the
+    /// firmlinks are not in it, and the directories that lead to them are empty.
+    #[test]
+    fn a_report_of_the_main_segment_is_clean() {
+        let text = "\
+#\t   tree: /System/Volumes/Data
+# .
+/set type=file
+.               type=dir
+    .DS_Store
+System          type=dir
+Library         type=dir
+..
+..
+usr             type=dir
+libexec         type=dir
+..
+share           type=dir
+..
+..
+..
+";
+        let r = check(&parse(text).unwrap(), &list(), false);
+        assert!(r.present.is_empty() && r.intruders.is_empty(), "{r}");
+        assert_eq!(r.verdict(), Verdict::Clean);
+    }
+
     #[test]
     fn a_firmlink_that_ends_the_report_leaves_nothing_affected() {
         let text = "\

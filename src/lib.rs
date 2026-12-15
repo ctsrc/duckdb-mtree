@@ -9,6 +9,7 @@ mod tests;
 
 pub mod disallowed;
 pub mod firmlinks;
+pub mod segments;
 
 pub const COLUMNS: &str = "
     source_line     UBIGINT NOT NULL,

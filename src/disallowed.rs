@@ -402,6 +402,14 @@ pub struct Scanner {
     /// Relative paths (`./a/b`) of the directories where `..` does not lead
     /// back to the parent, in the order the walk found them.
     pub firmlink_dirs: Vec<Vec<u8>>,
+    /// Do not descend into the firmlinks found. They are still listed in
+    /// [`Scanner::firmlink_dirs`], so that the caller can walk each of them as a
+    /// tree of its own. Off by default.
+    pub prune_firmlinks: bool,
+    /// The test for a firmlink: does `..` from the directory lead somewhere
+    /// other than the given parent? Replaceable for tests, because a Linux
+    /// machine has nothing that behaves like a firmlink.
+    pub(crate) dotdot_test: fn(&Path, FileId) -> io::Result<bool>,
 }
 
 impl Scanner {
@@ -417,6 +425,8 @@ impl Scanner {
             exclude,
             stats: Stats::default(),
             firmlink_dirs: Vec::new(),
+            prune_firmlinks: false,
+            dotdot_test: dotdot_differs,
         })
     }
 
@@ -456,19 +466,25 @@ impl Scanner {
         Ok(())
     }
 
-    /// Record `dir` if stepping out of it with `..` does not lead to its parent.
-    fn note_if_firmlink(&mut self, dir: &Path, rel: &[u8], parent_id: Option<FileId>) {
+    /// Record `dir` if stepping out of it with `..` does not lead to its
+    /// parent. Returns whether it is a firmlink; a directory that cannot be
+    /// tested counts as an ordinary one.
+    fn note_if_firmlink(&mut self, dir: &Path, rel: &[u8], parent_id: Option<FileId>) -> bool {
         let Some(parent_id) = parent_id else {
             self.stats.firmlink_unchecked += 1;
-            return;
+            return false;
         };
-        match dotdot_differs(dir, parent_id) {
+        match (self.dotdot_test)(dir, parent_id) {
             Ok(true) => {
                 self.firmlink_dirs.push(rel.to_vec());
                 self.stats.firmlinks += 1;
+                true
             }
-            Ok(false) => {}
-            Err(_) => self.stats.firmlink_unchecked += 1,
+            Ok(false) => false,
+            Err(_) => {
+                self.stats.firmlink_unchecked += 1;
+                false
+            }
         }
     }
 
@@ -529,8 +545,10 @@ impl Scanner {
                     // different device is a mount point; don't descend.
                     match fs::symlink_metadata(&path) {
                         Ok(md) if md.dev() == self.root_dev => {
-                            self.note_if_firmlink(&path, &rel, parent_id);
-                            stack.push((path, rel));
+                            let firmlink = self.note_if_firmlink(&path, &rel, parent_id);
+                            if !(firmlink && self.prune_firmlinks) {
+                                stack.push((path, rel));
+                            }
                         }
                         Ok(_) => self.stats.skipped_other_fs += 1,
                         Err(e) => self.handle(&rel, "stat", &e, sink)?,
@@ -862,6 +880,36 @@ mod tests {
         assert_eq!(sc.stats.firmlinks, 0);
         assert_eq!(sc.stats.firmlink_unchecked, 0);
         assert_eq!(fs::read(&excl).unwrap(), b"# a comment\n./skipme");
+    }
+
+    #[test]
+    fn scanner_can_stop_at_firmlinks() {
+        let t = TempDir::new("prune");
+        let root = t.0.join("root");
+        fs::create_dir_all(root.join("a/fl/deep")).unwrap();
+        fs::create_dir_all(root.join("fl")).unwrap();
+        fs::write(root.join("a/one"), "x").unwrap();
+        fs::write(root.join("a/fl/inside"), "y").unwrap();
+        fs::write(root.join("a/fl/deep/more"), "y").unwrap();
+        fs::write(root.join("fl/top"), "y").unwrap();
+        let excl = t.0.join("excl.txt");
+        fs::write(&excl, "").unwrap();
+
+        // Any directory called `fl` stands in for a firmlink.
+        let standin: fn(&Path, FileId) -> io::Result<bool> =
+            |dir, _| Ok(dir.file_name() == Some(OsStr::new("fl")));
+
+        for prune in [false, true] {
+            let mut sc = Scanner::new(&root, ExcludeFile::load(&excl).unwrap()).unwrap();
+            sc.dotdot_test = standin;
+            sc.prune_firmlinks = prune;
+            sc.scan(&mut |i| panic!("{i}")).unwrap();
+            let mut found = sc.firmlink_dirs.clone();
+            found.sort();
+            assert_eq!(found, vec![b"./a/fl".to_vec(), b"./fl".to_vec()]);
+            // Pruned: only `a/one` is read. Not pruned: everything is.
+            assert_eq!(sc.stats.files_read, if prune { 1 } else { 4 }, "{prune}");
+        }
     }
 
     #[test]
