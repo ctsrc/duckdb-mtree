@@ -7,7 +7,7 @@ Labels used below: **[observed]** seen on the machine, **[inferred]** follows fr
 
 | Area | Status |
 |---|---|
-| `duckdb-mtree` import / export / roundtrip | Parse → render of a real 211,790,250-byte, 3.96 M-line, 710,800-entry data-volume report is byte-identical (tested without DuckDB, in a stub crate). The DuckDB-touching edits for the new `link` column were **not compiled or run** (bundled DuckDB would not build in the sandbox). |
+| `duckdb-mtree` import / export / roundtrip | Parse → render is byte-identical on a real 211,790,250-byte, 710,800-entry report and, since the keyword-order fix (W4), on all 18 segment reports of a later volume (228,665 entries, with `cksum`, digests, `xattrsdigest`, `acldigest`, `flags`). The 18 databases the Mac made were dumped and rendered: also identical, so import is correct. The `export` command itself (its SQL join) has not been shown to roundtrip on real data yet: the first try on the Mac failed because of the keyword order, which is fixed and needs a rerun. |
 | `duckdb-mtree check` | Done. Flags firmlink damage in a data-volume report. Verdict on the real report: `WRONG`, exit 3. |
 | `mtree-exclude-disallowed-files`, `mtree-bisect` | Done and tested against a fake `mtree` on Linux. Firmlink detection has only been tested with symlink stand-ins. |
 | `mtree-segments` | Written (W2). Tested on Linux only: directories stand in for firmlinks, a shell script for mtree (49 tests without DuckDB pass: `cargo test --lib -- --skip roundtrip_` against a type-only stub of the `duckdb` crate). The SQL it writes was run in Python DuckDB 2.0.1 (the crate bundles 1.x). **Run on the real data volume (macOS Catalina) on 2026-12-15: all 18 segments verified, see W2.** |
@@ -92,10 +92,11 @@ Applies only to reports whose header says `tree: /System/Volumes/Data` (else exi
   - Full run: mtree 39:20 in all (`Users` 29:42, `Library` 6:29, `private` 2:16, the rest under 20 s). No segment failed.
   - Verification: every segment's `.` inode equals what `stat` shows for the firmlink (18 of 18), and the main report is `OK` under `check` (14 entries). So **mtree does start in, and stay in, the firmlink it is given**, and excluding the firmlinks from the main run **avoids K2** (the main run finished at once, without error). K3 did not recur: nothing outside the firmlinks was walked.
   - Import: all 18 reports loaded (250,585 rows in all). In the combined view, `System/` has only `Library` and `usr/` only `libexec`, `local`, `share`, as `ls -A` shows (acceptance criterion 3).
+- **Seen in the headers:** mtree prints the start directory as the system volume shows it, not as it was given: `tree: /System/Library/PreinstalledAssets` for `-p /System/Volumes/Data/System/Library/PreinstalledAssets`. `check` therefore does not apply to a segment's report, only to `main`, whose header says `/System/Volumes/Data`.
 - **Found on the way:** the databases hold a row without a path for every `..` line that closes a directory (needed to export the report again); `duckdb-mtree` counts them as entries. They are 24,162 of the 250,585 rows, one per directory plus one per segment root. The first version of `combine.sql` did not leave them out, so `mtree_all` had NULL paths; fixed (`WHERE path IS NOT NULL`), the view now has 226,423 entries. My earlier "scale" comparison with the 710,800 entries of the wrong report has to use that figure, and the wrong report's count probably includes its own `..` rows too.
 - **Still open:**
   1. Cross-check counts: in the view, `entry_type = 'dir'` should be 24,162 (24,144 directories of the scans plus 18 roots), and `'file'` about 190,925 (the files the scans read; a few may differ if files changed between scan and run). The rest should be symlinks.
-  2. Roundtrip of every segment: `duckdb-mtree export w/db/<name>.duckdb | cmp - w/segments/<name>/report.mtree`. This is the first run of the DuckDB code on real data besides the import.
+  2. Roundtrip of every segment: `duckdb-mtree export w/db/<name>.duckdb > /tmp/e.txt; cmp /tmp/e.txt w/segments/<name>/report.mtree`. First try: 14 of 18 differed, the cause was the keyword order (W4), now fixed. Rerun with the rebuilt binary.
   3. Decide whether the old, wrong database of the data volume is to be replaced (W3).
 - **Assumptions that remain unverified:** none of those behind the approach; see "Result" above. Still **[inferred]**: that a main report with the firmlinks left out passes `check` on every volume (it did here).
 - **Known limits:**
@@ -109,14 +110,14 @@ Applies only to reports whose header says `tree: /System/Volumes/Data` (else exi
 ### W3. Old databases (P2)
 Choose: leave as is (documented in the README), or add a migration (`ALTER TABLE mtree_entries ADD COLUMN link VARCHAR`) or a tolerant `EXPORT_SQL`. Paths of loop reports cannot be repaired in place; those need re-import.
 
-### W4. Settle the unconfirmed keyword order and `?` escape (P1, needs data)
-- **Motivation:** your earlier sample reports apparently had no `flags` different from `/set`, so the wrong `flags` order was never caught; the same blind spot may hide other errors.
-- **Unconfirmed:** where `flags` goes relative to `cksum`/digests; where `xattrsdigest` and `acldigest` go (the code puts them after `nlink`, before `size`, taken from the `/set` order, which is wrong for `flags`); that `?` is escaped as `\077`.
-- **Repro/test:** make a report with the README `-K` list over a directory that has entries with non-default flags (`restricted`, `compressed`, `hidden`) and names containing `?`, then
-  ```zsh
-  duckdb-mtree r.txt r.duckdb && duckdb-mtree export r.duckdb | cmp - r.txt
-  ```
-  On a difference, the first differing line shows the order. A name with `?` can be made with `touch 'a?b'`.
+### W4. Keyword order and `?` escape (P1)
+**Status: the keyword order is settled and fixed; the `?` escape is still unconfirmed.**
+- **What went wrong [observed]:** the first export roundtrip of the segment databases on the Mac failed for 14 of 18 reports (`cmp` said `differ` in the first entry). Cause: `keywords()` wrote `xattrsdigest` and `acldigest` right after `nlink`, taken from the `/set` line, so lines wrapped in other places. This was the "blind spot" noted before: no earlier sample had those keywords in entries. The four reports that roundtripped had no entry with them.
+- **How it was found:** the reports were uploaded; the pure parse → render (no database) reproduced the failure. The order was then derived from all 228,665 entries: no pair of keywords came in both orders, giving *type, uid, gname, gid, mode, nlink, size, time, cksum | link, md5digest, sha1digest, ripemd160digest, flags, btime, atime, ctime, ptime, xattrsdigest, inode, acldigest*. After the fix, all 18 reports render byte-identically, and so do the 18 databases (dumped with Python DuckDB and rendered; the import was never at fault).
+- **Tests:** `testdata/mtree_out/data_main_segment.txt` and `data_segment_root.txt` (real reports, whole) are in `SAMPLES`, and `keywords_are_written_in_the_order_of_a_real_report` needs no database. Both fail with the old order.
+- **To do on the Mac:** `cargo build --release`, then the export loop of W2 again (no need to import again: the databases are right).
+- **Still unconfirmed:** that `?` in a name is escaped as `\077`. None of the 18 reports has such a name. Test: `touch 'a?b'` in a directory, report it with the README `-K` list, and `duckdb-mtree r.txt r.duckdb && duckdb-mtree export r.duckdb | cmp - r.txt`.
+- **Other keywords** the volume has not shown (`sha256digest`, `device`, `resident`...) are refused at import, by design.
 
 ### W5. Verify new reports and the 'Macintosh HD' volume (P2)
 `check` says "Not checked" for `tree: /`. Examine the system-volume report for the same problem (it walks from `/`, where firmlinks are consistent, and has not been looked at) and decide whether `check` should cover it.
@@ -142,7 +143,7 @@ Confirm that mtree steps back with `..` and where `-x` fails: `sudo fs_usage -w 
 - Keywords other than those in `build_row` (for example `sha256digest`) fail the import by design.
 
 ## 3. Suggested order
-W1 → W4 (can run in parallel, both need only the Mac) → W2 (the acceptance checks; the code is written) → W5 → W3 / W6 / W7 → W8–W10.
+W1 → W4 (`?` only; the order is done) → W2 (the acceptance checks; the code is written) → W5 → W3 / W6 / W7 → W8–W10.
 
 ## 4. Where things are
 `src/disallowed.rs` (scanner, exclude file, ddmin), `src/firmlinks.rs` (list, `..` test, `check`), `src/segments.rs` (segments: pattern derivation, scan, run, verify, SQL, import script), `src/lib.rs` (parse, `DirStack`, render, load, export), `src/bin/{duckdb-mtree,mtree-exclude-disallowed-files,mtree-bisect,mtree-segments}.rs`, `src/tests/{roundtrip,paths,segments}.rs`, `testdata/mtree_out/loop_and_links.txt` (real excerpt: symlinks and the loop).

@@ -1,0 +1,129 @@
+#	   user: erikn
+#	machine: C1MK2PE0DTY3.local
+#	   tree: /System/Volumes/Data
+#	   date: Wed Dec 16 10:21:50 2026
+
+# .
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=sunlnk,hidden xattrsdigest=none acldigest=none
+.               type=dir nlink=20 size=640 time=1796223770.048408297 \
+                flags=sunlnk btime=1604074074.000000000 \
+                ctime=1796223770.048408297 ptime=1796160340.624065928 \
+                inode=1152921500311879682 \
+                acldigest=2d59bdcf0adf5ed12ecd1bb5ae6866f13e7b9a13e2597cd120e4917718f43087
+    .TempReceipt.bom \
+                mode=0644 size=1727102 time=1796161983.938677549 \
+                cksum=778123814 md5digest=4e75ae59db3a3c45c4d2c9024a6620b1 \
+                sha1digest=e6e2ee817e22e8a5375923f17cd91b429a2799ff \
+                ripemd160digest=cf57d0eb48a4989c298bf7daccfd6da7fa9b37bb \
+                flags=none btime=1796161960.413911343 \
+                atime=1796161984.534948366 ctime=1796161984.536076866 \
+                ptime=1796161984.534948366 inode=939
+    .installer-compatibility \
+                mode=0644 size=424 time=1603928442.000000000 \
+                cksum=3901210781 md5digest=626833daff6b9e1f5afed4c444ffeb60 \
+                sha1digest=ba5b31087f1f71637a2ea10492909c4677b1f148 \
+                ripemd160digest=ba9e9f0127f91f72cd2474541018c23e370a1344 \
+                flags=restricted,hidden btime=1603928442.000000000 \
+                atime=1796161984.534615045 ctime=1796223497.969726486 \
+                ptime=1796161984.534615045 inode=938
+
+# ./System
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=restricted xattrsdigest=none acldigest=none
+System          type=dir nlink=3 size=96 time=1591421540.000000000 \
+                btime=1591421540.000000000 ctime=1796223496.016123449 \
+                ptime=1796223483.713777118 \
+                xattrsdigest=6a5b2358200aa65ea392a8ec16e514cd82d3c4a2eb65a240b527c2d74663c697 \
+                inode=88947
+
+# ./System/Library
+Library         type=dir nlink=9 size=288 time=1604073076.000000000 \
+                btime=1604073076.000000000 ctime=1796223496.015887805 \
+                ptime=1796223483.714234488 inode=88948
+
+# ./System/Library/CoreServices
+CoreServices    type=dir nlink=3 size=96 time=1604072614.000000000 \
+                btime=1604072614.000000000 ctime=1796223485.899508509 \
+                ptime=1796223483.714891903 inode=88949
+
+# ./System/Library/CoreServices/CoreTypes.bundle
+CoreTypes.bundle \
+                type=dir nlink=3 size=96 time=1591403223.000000000 \
+                btime=1591403223.000000000 ctime=1796223485.899400618 \
+                ptime=1796223483.715357297 inode=88950
+
+# ./System/Library/CoreServices/CoreTypes.bundle/Contents
+Contents        type=dir nlink=3 size=96 time=1591403223.000000000 \
+                btime=1591403223.000000000 ctime=1796223485.899269207 \
+                ptime=1796223483.715788318 inode=88951
+# ./System/Library/CoreServices/CoreTypes.bundle/Contents
+..
+
+# ./System/Library/CoreServices/CoreTypes.bundle
+..
+
+# ./System/Library/CoreServices
+..
+
+# ./System/Library
+..
+
+# ./System
+..
+
+
+# ./home
+home            type=dir mode=0555 nlink=2 size=1 \
+                time=1797270360.021528000 flags=hidden btime=0.000000000 \
+                ctime=1797149859.345912000 inode=3
+# ./home
+..
+
+
+# ./mnt
+mnt             type=dir nlink=2 size=64 time=1591401240.000000000 \
+                flags=hidden btime=1591401240.000000000 \
+                ctime=1796162004.251108833 ptime=1796162004.250900636 \
+                inode=21211
+# ./mnt
+..
+
+
+# ./sw
+sw              type=dir nlink=2 size=64 time=1591401240.000000000 \
+                flags=hidden btime=1591401240.000000000 \
+                ctime=1796161984.345439050 ptime=1796161984.344885825 \
+                inode=606
+# ./sw
+..
+
+
+# ./usr
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=sunlnk xattrsdigest=none acldigest=none
+usr             type=dir nlink=5 size=160 time=1604072499.000000000 \
+                flags=sunlnk,hidden btime=1604072499.000000000 \
+                ctime=1796223471.776208888 ptime=1796223471.604898977 \
+                inode=70470
+
+# ./usr/libexec
+/set type=file uid=0 gname=wheel gid=0 mode=0555 nlink=1 flags=sunlnk xattrsdigest=none acldigest=none
+libexec         type=dir mode=0755 nlink=3 size=96 \
+                time=1604073066.000000000 btime=1604073066.000000000 \
+                ctime=1796223471.695943591 ptime=1796223471.605124825 \
+                inode=70471
+# ./usr/libexec
+..
+
+
+# ./usr/share
+/set type=file uid=0 gname=wheel gid=0 mode=0755 nlink=1 flags=sunlnk xattrsdigest=none acldigest=none
+share           type=dir nlink=3 size=96 time=1604073076.000000000 \
+                btime=1604073076.000000000 ctime=1796223471.776095330 \
+                ptime=1796223471.696312835 inode=70580
+# ./usr/share
+..
+
+# ./usr
+..
+
+..
+

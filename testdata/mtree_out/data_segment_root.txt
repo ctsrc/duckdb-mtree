@@ -1,0 +1,14 @@
+#	   user: erikn
+#	machine: C1MK2PE0DTY3.local
+#	   tree: /System/Library/PreinstalledAssets
+#	   date: Wed Dec 16 10:31:28 2026
+
+# .
+.               type=dir mode=0755 nlink=2 size=64 \
+                time=1591401815.000000000 flags=restricted \
+                btime=1591401815.000000000 ctime=1796223495.992996550 \
+                ptime=1796223495.992689149 \
+                xattrsdigest=641567b5eb61fcb67777d444027076837ac3c7de56353754782f5d0147bc7657 \
+                inode=91067
+..
+

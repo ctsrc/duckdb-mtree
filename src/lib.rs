@@ -649,20 +649,21 @@ fn digest_keyword(kw: &mut Vec<String>, key: &str, row: &Option<Vec<u8>>, def: &
 /// The `key=value` words of an entry, in mtree's order, leaving out everything
 /// that equals the current `/set` defaults (`def`).
 ///
-/// The order of the keywords seen in the sample reports (type, mode, nlink,
-/// size, time, cksum, md5digest, sha1digest, ripemd160digest, btime, atime,
-/// ctime, ptime, inode) is confirmed. So is the order in a report of a whole
-/// volume, 710,800 entries from macOS Catalina, where no two keywords ever
-/// came in both orders:
+/// The order of the keywords in mtree's entries is confirmed by 228,665
+/// entries of macOS Catalina (the 18 segment reports of a data volume, made
+/// with `-K cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,
+/// ptime,inode,xattrsdigest,acldigest,type`), where no two keywords ever came
+/// in both orders:
 ///
-/// type, uid, gname, gid, mode, nlink, size, time, link, flags, btime, atime,
-/// ctime, ptime, inode
+/// type, uid, gname, gid, mode, nlink, size, time, cksum | link, md5digest,
+/// sha1digest, ripemd160digest, flags, btime, atime, ctime, ptime,
+/// xattrsdigest, inode, acldigest
 ///
-/// That report has no `cksum`, digests, `xattrsdigest` or `acldigest`. `flags`
-/// is therefore only known to come between `time`/`link` and `btime`, and it is
-/// written after the digests, where `link` also is (an entry never has both).
-/// Where `xattrsdigest` and `acldigest` go is taken from the order of the
-/// `/set` line, which is not the order of the entries for `flags`.
+/// (`cksum` and `link` are never both in an entry.) Note that this is not the
+/// order of the `/set` line, which has `flags`, `xattrsdigest` and `acldigest`
+/// right after `nlink`. An earlier version took the order of `xattrsdigest` and
+/// `acldigest` from the `/set` line; it was wrong, and showed as a report that
+/// did not render back to itself, because the line wraps elsewhere.
 fn keywords(r: &Row, def: &Row) -> Vec<String> {
     let mut kw = Vec::new();
     if let Some(v) = changed(&r.entry_type, &def.entry_type) {
@@ -683,8 +684,6 @@ fn keywords(r: &Row, def: &Row) -> Vec<String> {
     if let Some(v) = changed(&r.nlink, &def.nlink) {
         kw.push(format!("nlink={v}"));
     }
-    digest_keyword(&mut kw, "xattrsdigest", &r.xattrsdigest, &def.xattrsdigest);
-    digest_keyword(&mut kw, "acldigest", &r.acldigest, &def.acldigest);
     if let Some(v) = changed(&r.size, &def.size) {
         kw.push(format!("size={v}"));
     }
@@ -721,9 +720,11 @@ fn keywords(r: &Row, def: &Row) -> Vec<String> {
     if let Some(v) = changed(&r.ptime_ns, &def.ptime_ns) {
         kw.push(format!("ptime={}", format_ns(*v)));
     }
+    digest_keyword(&mut kw, "xattrsdigest", &r.xattrsdigest, &def.xattrsdigest);
     if let Some(v) = changed(&r.inode, &def.inode) {
         kw.push(format!("inode={v}"));
     }
+    digest_keyword(&mut kw, "acldigest", &r.acldigest, &def.acldigest);
     kw
 }
 

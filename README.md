@@ -803,11 +803,12 @@ The database does not store the text of entry lines, so they are regenerated:
 keywords that match the `/set` defaults in effect are left out, names are
 vis(3)-encoded, and lines are padded and wrapped the way mtree does it. The
 keywords come in the order mtree writes them: `type`, `uid`, `gname`, `gid`,
-`mode`, `nlink`, `size`, `time`, then the checksums and digests, `link`,
-`flags`, `btime`, `atime`, `ctime`, `ptime` and `inode`. Most of this order was
-checked against a report of a whole volume with 710,800 entries. That report
-had no checksums or digests, so the place of `flags` relative to them, and of
-`xattrsdigest` and `acldigest` (written after `nlink`), is not confirmed.
+`mode`, `nlink`, `size`, `time`, `cksum` or `link`, `md5digest`, `sha1digest`,
+`ripemd160digest`, `flags`, `btime`, `atime`, `ctime`, `ptime`,
+`xattrsdigest`, `inode` and `acldigest`. This is the order found in 228,665
+entries of a macOS Catalina data volume, made with the options shown above,
+where no two keywords came in both orders. (It is not the order of the `/set`
+line, which has `flags`, `xattrsdigest` and `acldigest` right after `nlink`.)
 Comments, blank lines, `/set` and `/unset` lines are stored verbatim.
 
 For reports written by the macOS mtree with the options shown above, the
@@ -873,6 +874,12 @@ The roundtrip tests in `src/tests/` load each of `testdata/mtree_out/a.txt`,
 through `<name>_staged.parquet`), export that database again, and require the
 result to equal the original report exactly. They replace any database and
 Parquet files already in `testdata/mtree_duckdb/`.
+
+`data_main_segment.txt` and `data_segment_root.txt` are whole reports made by
+`mtree-segments` on a macOS Catalina data volume (the main segment, and the
+firmlink `System/Library/PreinstalledAssets`). They have `xattrsdigest`,
+`acldigest`, `cksum`, the digests and `flags` in their entries, and
+`src/tests/paths.rs` checks that they render back to themselves.
 
 The tests of `mtree-segments` (`src/tests/segments.rs`) need no database and
 no firmlinks. They use directories that stand in for firmlinks and a shell

@@ -250,18 +250,19 @@ fn run() -> Result<ExitCode> {
 
     // Verify.
     let mut clean = true;
+    let width = segments.iter().map(|s| s.name.len()).max().unwrap_or(0);
     eprintln!("\nverifying:");
     for seg in &segments {
         match verify_segment(&cfg, seg)? {
-            Verification::Matches(i) => eprintln!("  {:<28} ok (root inode {i})", seg.name),
+            Verification::Matches(i) => eprintln!("  {:<width$} ok (root inode {i})", seg.name),
             Verification::NoInode => eprintln!(
-                "  {:<28} not verified: no inode in the report (add the inode keyword to -K)",
+                "  {:<width$} not verified: no inode in the report (add the inode keyword to -K)",
                 seg.name
             ),
             Verification::Differs { report, directory } => {
                 clean = false;
                 eprintln!(
-                    "  {:<28} WRONG: the report starts at inode {report}, the directory has {directory}",
+                    "  {:<width$} WRONG: the report starts at inode {report}, the directory has {directory}",
                     seg.name
                 );
             }

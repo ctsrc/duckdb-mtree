@@ -12,7 +12,14 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const SAMPLES: [&str; 4] = ["a", "b", "b_surfer", "loop_and_links"];
+const SAMPLES: [&str; 6] = [
+    "a",
+    "b",
+    "b_surfer",
+    "loop_and_links",
+    "data_main_segment",
+    "data_segment_root",
+];
 
 fn testdata() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")

@@ -153,3 +153,21 @@ fn glob_characters_in_names_are_escaped_like_mtree_does() {
         assert_eq!(unvis(&vis_name(name)).unwrap(), name);
     }
 }
+
+/// Real reports made by `mtree-segments` on a macOS Catalina data volume (copied
+/// whole): `xattrsdigest` comes after `ptime`, and `acldigest` after `inode`.
+/// Rendering them from the parsed rows has to give the same text, which only
+/// happens if the keywords are written in mtree's order, because the lines wrap
+/// at 80 columns.
+#[test]
+fn keywords_are_written_in_the_order_of_a_real_report() {
+    let main = include_str!("../../testdata/mtree_out/data_main_segment.txt");
+    let root = include_str!("../../testdata/mtree_out/data_segment_root.txt");
+    // The samples have to keep what they are there for.
+    assert!(main.contains("inode=1152921500311879682 \\\n                acldigest="));
+    assert!(root.contains("ptime=1796223495.992689149 \\\n                xattrsdigest="));
+    for (name, text) in [("main", main), ("root", root)] {
+        let rendered = render(&parse(text).unwrap()).unwrap();
+        assert_eq!(rendered, text, "{name}");
+    }
+}
