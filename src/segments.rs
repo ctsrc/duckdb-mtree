@@ -552,10 +552,12 @@ fn utf8(rel: &[u8]) -> Result<&str> {
 
 /// SQL that puts the segments' databases together again.
 ///
-/// It attaches them, read-only, and defines the temporary view `mtree_all`: every row of every `mtree_entries`, with the
+/// It attaches them, read-only, and defines the temporary view `mtree_all`: every entry of every `mtree_entries`, with the
 /// column `segment` added and `path` made a path of the whole volume (the
 /// segment's own root entry `.` becomes the firmlink, e.g. `./Applications`).
-/// `source_line` is the line in that segment's report and is only unique
+/// The rows without a path are left out: they stand for the `..` lines that
+/// close a directory, and are kept in the databases only so that the report
+/// can be exported again. `source_line` is the line in that segment's report and is only unique
 /// together with `segment`.
 ///
 /// # Errors
@@ -575,13 +577,13 @@ pub fn combine_sql(work: &Path, segments: &[Segment]) -> Result<String> {
         let _ = writeln!(sql, "ATTACH {} AS s{i} (READ_ONLY);", sql_quote(db));
         let name = sql_quote(&seg.name);
         selects.push(if seg.is_main() {
-            format!("SELECT {name} AS segment, * FROM s{i}.mtree_entries")
+            format!("SELECT {name} AS segment, * FROM s{i}.mtree_entries WHERE path IS NOT NULL")
         } else {
             let rel = sql_quote(utf8(&seg.rel)?);
             format!(
                 "SELECT {name} AS segment, * REPLACE (\n    \
                  CASE WHEN path = '.' THEN {rel} ELSE {rel} || substr(path, 2) END AS path)\n  \
-                 FROM s{i}.mtree_entries"
+                 FROM s{i}.mtree_entries WHERE path IS NOT NULL"
             )
         });
     }

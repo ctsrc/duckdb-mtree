@@ -134,6 +134,7 @@ fn print_plan(segments: &[Segment]) {
         segments.len(),
         if segments.len() == 1 { "" } else { "s" }
     );
+    let width = segments.iter().map(|s| s.name.len()).max().unwrap_or(0);
     for s in segments {
         let inner: Vec<String> = s
             .children
@@ -145,7 +146,7 @@ fn print_plan(segments: &[Segment]) {
         } else {
             format!("   (leaves out {})", inner.join(", "))
         };
-        eprintln!("  {:<28} {}{note}", s.name, lossy(&s.rel));
+        eprintln!("  {:<width$} {}{note}", s.name, lossy(&s.rel));
     }
     eprintln!();
 }

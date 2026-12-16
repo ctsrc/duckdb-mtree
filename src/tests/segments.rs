@@ -407,7 +407,11 @@ fn the_sql_and_the_script_name_every_segment() {
     }
     assert!(sql.contains("'./plain/fl_b' || substr(path, 2)"), "{sql}");
     assert_eq!(sql.matches("UNION ALL BY NAME").count(), 3);
-    assert!(sql.contains("SELECT 'main' AS segment, * FROM s0.mtree_entries"));
+    assert!(
+        sql.contains("SELECT 'main' AS segment, * FROM s0.mtree_entries WHERE path IS NOT NULL")
+    );
+    // One filter for every segment: the `..` rows have no path.
+    assert_eq!(sql.matches("WHERE path IS NOT NULL").count(), 4);
 
     let sh = import_script(work, &segs, "/opt/it's/duckdb-mtree").unwrap();
     assert!(sh.starts_with("#!/bin/sh\n"));

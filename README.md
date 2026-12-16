@@ -311,21 +311,33 @@ sudo target/release/mtree-segments \
 - As with `mtree-bisect`, a run counts as failed if mtree exits with an error
   or writes anything to stderr.
 
-Progress goes to stderr. For example (illustrative):
+Progress goes to stderr. From a run over a Catalina data volume (long names
+shortened with `...`):
 
 ```text
+the firmlinks found match /usr/share/firmlinks
+
 18 segments:
-  main                         .   (leaves out ./Applications, ./Library, ...)
-  seg-Applications             ./Applications
-  seg-Library                  ./Library
-  seg-usr%2Flocal              ./usr/local
+  main                      .   (leaves out ./Applications, ./Library, ./Users, ...)
+  seg-Applications          ./Applications
+  seg-Library               ./Library
+  seg-System%2FLibrary%2FAssets  ./System/Library/Assets
   ...
+  seg-usr%2Flocal           ./usr/local
+  seg-usr%2Fshare%2Fsnmp    ./usr/share/snmp
+
+[0:00:15] 2/18 seg-Applications: done in 0:00:15
+[0:37:01] 11/18 seg-Users: done in 0:29:42
+...
 verifying:
-  main                         ok (root inode 1152921500311879682)
-  seg-Applications             ok (root inode 91788)
+  main                      ok (root inode 1152921500311879682)
+  seg-Applications          ok (root inode 91788)
   ...
-main report: OK, no firmlink in it (221507 entries)
+main report: OK, no firmlink in it (14 entries)
 ```
+
+The scan of that volume took 20 minutes, which is the time of a read of every
+file, and mtree 39 minutes, most of it in `Users`.
 
 The exit status is 0 when everything is done, 1 on an error or when a segment
 failed, 2 for bad arguments, and 3 when a report did not verify.
@@ -396,6 +408,12 @@ duckdb -init segments_work/combine.sql
 ```sql
 SELECT segment, count(*) FROM mtree_all GROUP BY segment ORDER BY 2 DESC;
 ```
+
+The view has the entries only. A segment's database also has rows without a
+path, one for every `..` line that closes a directory, which are there so that
+the report can be exported again; `duckdb-mtree` counts them in "loaded N
+entries". They are left out of the view, so `count(*)` over it is smaller than
+the sum of those numbers by the number of directories.
 
 `source_line` is the line in the segment's own report, so it is only unique
 together with `segment`. The view exists only in the session that read the
