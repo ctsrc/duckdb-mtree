@@ -7,11 +7,11 @@ Labels used below: **[observed]** seen on the machine, **[inferred]** follows fr
 
 | Area | Status |
 |---|---|
-| `duckdb-mtree` import / export / roundtrip | Parse → render is byte-identical on a real 211,790,250-byte, 710,800-entry report and, since the keyword-order fix (W4), on all 18 segment reports of a later volume (228,665 entries, with `cksum`, digests, `xattrsdigest`, `acldigest`, `flags`). The 18 databases the Mac made were dumped and rendered: also identical, so import is correct. The `export` command itself (its SQL join) has not been shown to roundtrip on real data yet: the first try on the Mac failed because of the keyword order, which is fixed and needs a rerun. |
+| `duckdb-mtree` import / export / roundtrip | **Done [observed, Mac].** All DuckDB roundtrip tests pass (56 tests), including two whole real reports. The `export` of all 18 segment databases of a data volume (228,665 entries, incl. `Library` and `Users`) is byte-identical to the reports. Import was never at fault; the one bug found was the keyword order of `xattrsdigest` / `acldigest` (W4, fixed). |
 | `duckdb-mtree check` | Done. Flags firmlink damage in a data-volume report. Verdict on the real report: `WRONG`, exit 3. |
 | `mtree-exclude-disallowed-files`, `mtree-bisect` | Done and tested against a fake `mtree` on Linux. Firmlink detection has only been tested with symlink stand-ins. |
 | `mtree-segments` | Written (W2). Tested on Linux only: directories stand in for firmlinks, a shell script for mtree (50 tests without DuckDB pass here: `cargo test --lib -- --skip roundtrip_` against a type-only stub of the `duckdb` crate; the whole suite, 56 tests, is run on the Mac). The SQL it writes was run in Python DuckDB 2.0.1 (the crate bundles 1.x). **Run on the real data volume (macOS Catalina) on 2026-12-15: all 18 segments verified, see W2.** |
-| A **correct** report of the data volume | **Produced with `mtree-segments`** (W2). Checks 1–3 passed; the last cross-check (counts by type, export roundtrip) is open. |
+| A **correct** report of the data volume | **Done [observed].** Produced with `mtree-segments` and verified (W2): 18 of 18 segments start where they should, the main report is `OK`, no path occurs twice, the combined view agrees with the loader's counts, and every segment database exports back to its report. |
 
 ## 1. Known issues, with repro
 
@@ -94,10 +94,10 @@ Applies only to reports whose header says `tree: /System/Volumes/Data` (else exi
   - Import: all 18 reports loaded (250,585 rows in all). In the combined view, `System/` has only `Library` and `usr/` only `libexec`, `local`, `share`, as `ls -A` shows (acceptance criterion 3).
 - **Seen in the headers:** mtree prints the start directory as the system volume shows it, not as it was given: `tree: /System/Library/PreinstalledAssets` for `-p /System/Volumes/Data/System/Library/PreinstalledAssets`. `check` therefore does not apply to a segment's report, only to `main`, whose header says `/System/Volumes/Data`.
 - **Found on the way:** the databases hold a row without a path for every `..` line that closes a directory (needed to export the report again); `duckdb-mtree` counts them as entries. They are 24,162 of the 250,585 rows, one per directory plus one per segment root. The first version of `combine.sql` did not leave them out, so `mtree_all` had NULL paths; fixed (`WHERE path IS NOT NULL`), the view now has 226,423 entries. My earlier "scale" comparison with the 710,800 entries of the wrong report has to use that figure, and the wrong report's count probably includes its own `..` rows too.
-- **Still open:**
-  1. Cross-check counts: in the view, `entry_type = 'dir'` should be 24,162 (24,144 directories of the scans plus 18 roots), and `'file'` about 190,925 (the files the scans read; a few may differ if files changed between scan and run). The rest should be symlinks.
-  2. Roundtrip of every segment: `duckdb-mtree export w/db/<name>.duckdb > /tmp/e.txt; cmp /tmp/e.txt w/segments/<name>/report.mtree`. First try: 14 of 18 differed, the cause was the keyword order (W4), now fixed. Rerun with the rebuilt binary.
-  3. Decide whether the old, wrong database of the data volume is to be replaced (W3).
+- **Closed [observed, 2026-12-16]:**
+  1. Counts by type in the combined view: 192,696 files, 24,709 dirs, 11,211 links, 47 sockets, 2 fifos = 228,665 entries, which is the sum of the loader's counts minus the `..` rows. They differ a little from the figures the scans gave (192,629 files, 24,718 dirs incl. roots): files and directories come and go on a live volume between a segment's scan and its mtree run **[inferred]**.
+  2. Export roundtrip of every segment database: 18 of 18 `ok` (after the keyword-order fix, W4).
+  3. The old, wrong database of the data volume is deleted and replaced by the segment databases (W3).
 - **Assumptions that remain unverified:** none of those behind the approach; see "Result" above. Still **[inferred]**: that a main report with the firmlinks left out passes `check` on every volume (it did here).
 - **Known limits:**
   - The scan reads a byte of every file, as in K6, so a full run costs the 22–24 min of the scan plus the mtree runs. It runs once; a finished scan is not repeated.
@@ -107,8 +107,8 @@ Applies only to reports whose header says `tree: /System/Volumes/Data` (else exi
   - `import.sh` and the importer were not run (W1.1 applies).
   - If the exclude file or the volume changes, delete the work directory or the `scan.done` / `report.mtree` of the segment: finished steps are never checked for staleness.
 
-### W3. Old databases (P2)
-Choose: leave as is (documented in the README), or add a migration (`ALTER TABLE mtree_entries ADD COLUMN link VARCHAR`) or a tolerant `EXPORT_SQL`. Paths of loop reports cannot be repaired in place; those need re-import.
+### W3. Old databases (closed)
+**Decision (2026-12-16): no migration.** The old database of the data volume, made from the wrong report (K1), is deleted and replaced by the segment databases. A database made before the `link` column existed (K4) is re-imported from its report, not converted; so is any database of a report with a loop (paths cannot be repaired in place).
 
 ### W4. Keyword order and `?` escape (P1)
 **Status: the keyword order is settled and fixed; the `?` escape is still unconfirmed.**
@@ -116,11 +116,13 @@ Choose: leave as is (documented in the README), or add a migration (`ALTER TABLE
 - **How it was found:** the reports were uploaded; the pure parse → render (no database) reproduced the failure. The order was then derived from all 228,665 entries: no pair of keywords came in both orders, giving *type, uid, gname, gid, mode, nlink, size, time, cksum | link, md5digest, sha1digest, ripemd160digest, flags, btime, atime, ctime, ptime, xattrsdigest, inode, acldigest*. After the fix, all 18 reports render byte-identically, and so do the 18 databases (dumped with Python DuckDB and rendered; the import was never at fault).
 - **Tests:** `testdata/mtree_out/data_main_segment.txt` and `data_segment_root.txt` (real reports, whole) are in `SAMPLES` (pure render) and have DuckDB roundtrips, `roundtrip_data_main_segment` and `roundtrip_data_segment_root`; `keywords_are_written_in_the_order_of_a_real_report` needs no database. The pure ones fail with the old order. The two DuckDB ones are the first real-data test of `export` and have not run yet.
 - **To do on the Mac:** `cargo build --release`, then the export loop of W2 again (no need to import again: the databases are right).
-- **Still unconfirmed:** that `?` in a name is escaped as `\077`. None of the 18 reports has such a name. Test: `touch 'a?b'` in a directory, report it with the README `-K` list, and `duckdb-mtree r.txt r.duckdb && duckdb-mtree export r.duckdb | cmp - r.txt`.
+- **Still unconfirmed:** that `?` in a name is escaped as `\077`. None of the 18 reports has such a name. **`scripts/probe-escapes.sh` tests it** (part A; also W7 in part B): `cargo build --release && scripts/probe-escapes.sh`, as an ordinary user, no sudo, a few seconds. It makes a directory with names containing `? * [ ] \`, spaces, `'` and non-ASCII letters, reports it, checks import → export, then makes some of them unreadable and checks that the exclude lines of `mtree-exclude-disallowed-files` keep mtree away from them. Its flow was tested here against NetBSD's mtree (which differs: it does not escape `?` and does not honour `\\` in exclude lines), so a failure on the Mac is a finding, not necessarily a bug in the script.
 - **Other keywords** the volume has not shown (`sha256digest`, `device`, `resident`...) are refused at import, by design.
 
-### W5. Verify new reports and the 'Macintosh HD' volume (P2)
-`check` says "Not checked" for `tree: /`. Examine the system-volume report for the same problem (it walks from `/`, where firmlinks are consistent, and has not been looked at) and decide whether `check` should cover it.
+### W5. The 'Macintosh HD' system volume (P2)
+`check` says "Not checked" for `tree: /`. The question is whether a report of `/` has the firmlink problem: from `/` the firmlinks are reached by their usual names, so `..` should lead back to `/` **[inferred, never tested]**.
+- **`scripts/probe-system-volume.sh` tests it** (`cargo build --release`, then `scripts/probe-system-volume.sh`, or `REPORT=mtree_out/macintosh_hd.txt scripts/probe-system-volume.sh` for a report you already have; it asks for sudo; making a new report takes as long as it did for the README). It shows where `..` leads from the firmlinks and their device numbers, whether the `..` test of `mtree-segments` finds any firmlink under `/` (and how many mount points the scan skipped), then runs `scripts/system-volume-checks.sql` on the imported report (a path twice, directories sharing an inode, entries with the root's inode: the signs of K1; the SQL was checked to fire on such damage), and compares the top-level names with `ls -A /`.
+- **Decision to take from its output:** if everything passes, `check` needs no change and the README says that a report of `/` was verified this way; if not, `mtree-segments` can already segment `/` (it takes `-p /`; tested here on a Linux `/`, which has no firmlinks, and found none), and `check` should learn what the output shows.
 
 ### W6. Robustness of the path stack (P3)
 `DirStack` only ever truncates the stack to a comment's path. Untested: reports from other mtree implementations (FreeBSD/NetBSD loop output), reports without `# path` comments (no correction), a hand-written comment naming a shallower directory right before a `..` (would truncate wrongly), names with trailing spaces (the trimmed comment no longer matches, so there is no correction). Add tests and decide what to do if the stack is non-empty at end of file (currently silent).
@@ -143,7 +145,7 @@ Confirm that mtree steps back with `..` and where `-x` fails: `sudo fs_usage -w 
 - Keywords other than those in `build_row` (for example `sha256digest`) fail the import by design.
 
 ## 3. Suggested order
-W1 → W4 (`?` only; the order is done) → W2 (the acceptance checks; the code is written) → W5 → W3 / W6 / W7 → W8–W10.
+W1 (items 2, 3, 5) → W4 `?` and W7 (`scripts/probe-escapes.sh`) → W5 (`scripts/probe-system-volume.sh`) → W6 / W8 → W9 → W10. W2 and W3 are closed.
 
 ## 4. Where things are
 `src/disallowed.rs` (scanner, exclude file, ddmin), `src/firmlinks.rs` (list, `..` test, `check`), `src/segments.rs` (segments: pattern derivation, scan, run, verify, SQL, import script), `src/lib.rs` (parse, `DirStack`, render, load, export), `src/bin/{duckdb-mtree,mtree-exclude-disallowed-files,mtree-bisect,mtree-segments}.rs`, `src/tests/{roundtrip,paths,segments}.rs`, `testdata/mtree_out/loop_and_links.txt` (real excerpt: symlinks and the loop).

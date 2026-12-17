@@ -758,6 +758,28 @@ duckdb-mtree \
   mtree_duckdb/macintosh_hd_data.duckdb
 ```
 
+### Probing how mtree behaves
+
+Two scripts in `scripts/` test what the tools assume about Apple's mtree. Both
+need `cargo build --release` first and are run from the repository root.
+
+- `scripts/probe-escapes.sh` makes a directory with names that contain glob
+  characters (`? * [ ] \`), spaces, an apostrophe and non-ASCII letters, and
+  checks that `?` is written as `\077`, that import followed by export gives the
+  same text, and that the exclude lines `mtree-exclude-disallowed-files` appends
+  for unreadable files with such names really keep mtree away from them. Run it
+  as an ordinary user; it needs no sudo and takes seconds.
+- `scripts/probe-system-volume.sh` tests whether a report of the system volume
+  (`mtree -p /`) shows signs of the firmlink problem: where `..` leads from the
+  firmlinks, whether the `..` test finds firmlinks under `/`, and, in a
+  database made from the report, paths that occur twice and directories that
+  share an inode (`scripts/system-volume-checks.sql`). `REPORT=<file>` uses a
+  report you already have; otherwise it makes one, which takes a long time.
+  It needs the `duckdb` command.
+
+Both print one line per check, `ok` or `FAIL`, and end with the number of
+failures.
+
 ### Keywords and the database
 
 Every keyword in a report needs a column in the table `mtree_entries`. A
