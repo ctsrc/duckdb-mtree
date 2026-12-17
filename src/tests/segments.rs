@@ -128,13 +128,14 @@ fn never_called(_: &Path, _: crate::firmlinks::FileId) -> io::Result<bool> {
 
 const FAKE_MTREE: &str = r#"#!/bin/sh
 # usage: fake-mtree [-c] [-x] -X <exclude> -p <dir>
+# (portable: `ls -di` prints the inode on both GNU and BSD systems, `stat -c` only on GNU)
 X=; P=
 while [ $# -gt 0 ]; do
   case "$1" in -X) X=$2; shift 2;; -p) P=$2; shift 2;; *) shift;; esac
 done
 echo "$P|$X" >> "$LOG"
 if [ -e "$P/FAIL" ]; then echo "mtree: FAIL: Operation not permitted" >&2; exit 1; fi
-printf '#\t   tree: %s\n\n# .\n.               type=dir inode=%s\n' "$P" "$(stat -c %i "$P")"
+printf '#\t   tree: %s\n\n# .\n.               type=dir inode=%s\n' "$P" "$(ls -di "$P" | awk '{print $1}')"
 for f in "$P"/* "$P"/.[!.]*; do
   [ -e "$f" ] || continue
   n=${f##*/}

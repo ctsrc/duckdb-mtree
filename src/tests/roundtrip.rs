@@ -114,6 +114,20 @@ fn roundtrip_loop_and_links() {
     db_roundtrip("loop_and_links");
 }
 
+/// Real reports of a macOS Catalina data volume, made by `mtree-segments`: the
+/// main segment (`xattrsdigest`, `acldigest`, `cksum`, the digests, `flags`) and
+/// a firmlink's root. The export of the first one failed on a real volume until
+/// the keywords were put in mtree's order.
+#[test]
+fn roundtrip_data_main_segment() {
+    db_roundtrip("data_main_segment");
+}
+
+#[test]
+fn roundtrip_data_segment_root() {
+    db_roundtrip("data_segment_root");
+}
+
 /// Same check without DuckDB in the middle, which separates a bug in the text
 /// regeneration from a bug in loading or reading the database.
 #[test]
