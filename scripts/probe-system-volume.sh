@@ -3,18 +3,26 @@
 # ('Macintosh HD', `mtree -p /`) affected by firmlinks like the report of the data
 # volume was? (W5 in REMAINING_WORK.md)
 #
-# On the data volume, `..` out of a firmlink led to `/` instead of back to the
-# data volume's root, and mtree went wrong (K1-K3). From `/` the firmlinks are
-# reached by their usual names, so `..` should lead back to `/`. This script
-# tests that, instead of assuming it:
+# What this found the first time (a Mac whose `/` and `/System/Volumes/Data` have
+# the same device number): from `/` the firmlinks are consistent (`..` leads back
+# to `/`), but `-x` does not stop mtree from walking into /System/Volumes/Data,
+# and in there the firmlinks throw it off as before (K1). So a report of `/` made
+# as the README says contained the data volume twice, with the system volume's
+# `System` inside the data volume's, and mtree stopped at SystemKey. This script
+# makes the report the way that avoids this, and tests the result:
 #
+#   0. the macOS version;
 #   1. where `..` leads from the firmlinks, and their device numbers;
-#   2. whether the `..` test of mtree-segments finds any firmlink under `/`;
+#   2. the exclude file: yours, plus ./System/Volumes/Data and the firmlinks of
+#      /usr/share/firmlinks (EXCLUDE_DATA=0 leaves them out, to see the damage),
+#      then a scan of `/` by mtree-segments, which finds the paths mtree cannot
+#      read and adds them, and also finds any firmlink the `..` test can see;
 #   3. a report of `/` (made now, or an existing one: REPORT=...), with
 #      everything it writes to stderr;
 #   4. the report in a database, with the checks of system-volume-checks.sql:
-#      paths twice, directories sharing an inode, entries with the root's inode;
-#   5. the top-level names of the report against `ls -A /`.
+#      the data volume in the report, paths twice, directories sharing an inode;
+#   5. the top-level names of the report against `ls -A /`;
+#   6. what `duckdb-mtree check` says about the report.
 #
 # Run it from the repository root, as an ordinary user: it asks for sudo where
 # mtree needs it. Making the report takes as long as it does for the README
@@ -28,7 +36,9 @@
 #     BIN=target/release  OUT=probe-system-volume  MTREE=mtree
 #     EXCL=mtree_excl_macOS_Catalina_Macintosh_HD.txt   the exclude file
 #     REPORT=             an existing report of / (its header must say `tree: /`)
-#     SCAN=1              0 skips step 2 (it reads one byte of every file under /)
+#     SCAN=1              0 skips the scan in step 2 (it reads one byte of every file)
+#     EXCLUDE_DATA=1      0 does not add the data volume and the firmlinks to the exclude file
+#     FIRMLINKS=/usr/share/firmlinks
 #     KEYS=...            the -K list (default: the one of the README)
 #     SUDO=sudo           the empty string runs mtree without sudo
 #
@@ -44,6 +54,8 @@ REPORT=${REPORT:-}
 SCAN=${SCAN:-1}
 KEYS=${KEYS:-cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,ptime,inode,xattrsdigest,acldigest,type}
 SUDO=${SUDO-sudo}
+EXCLUDE_DATA=${EXCLUDE_DATA:-1}
+FIRMLINKS=${FIRMLINKS:-/usr/share/firmlinks}
 here=$(cd "$(dirname "$0")" && pwd)
 
 die() { printf 'probe-system-volume: %s\n' "$*" >&2; exit 2; }
@@ -69,6 +81,14 @@ result() { # result <label> <ok|FAIL|note> <detail>
 db() { duckdb -readonly "$OUT/system.duckdb" "$@"; }
 
 # ---------------------------------------------------------------------------
+printf '\n== 0. The machine\n\n'
+if command -v sw_vers >/dev/null 2>&1; then
+    sw_vers | sed 's/^/   /'
+else
+    printf '   (no sw_vers)\n'
+fi
+
+# ---------------------------------------------------------------------------
 printf '\n== 1. Where does ".." lead, and on which device are the firmlinks?\n\n'
 for d in /Applications /System/Volumes/Data/Applications /Library /System/Volumes/Data/Library /usr/local; do
     # cd -P: the `..` of the kernel, not the textual one of the shell
@@ -83,12 +103,29 @@ for d in / /Applications /Library /Users /usr/local /private /System/Volumes/Dat
 done
 
 # ---------------------------------------------------------------------------
-printf '\n== 2. Does the ".." test of mtree-segments find firmlinks under /?\n\n'
+printf '\n== 2. The exclude file, and a scan of /\n\n'
+cp "$EXCL" "$OUT/exclude.txt"
+[ -z "$(tail -c 1 "$OUT/exclude.txt")" ] || echo >> "$OUT/exclude.txt"
+if [ "$EXCLUDE_DATA" = 1 ]; then
+    echo ./System/Volumes/Data >> "$OUT/exclude.txt"
+    if [ -f "$FIRMLINKS" ]; then
+        # Every line is `<path on />  <TAB>  <path on the data volume>`.
+        awk -F'\t' '$1 ~ /^\// { print "." $1 }' "$FIRMLINKS" >> "$OUT/exclude.txt"
+    else
+        printf '   note: %s not found, so the firmlinks are not excluded\n' "$FIRMLINKS"
+    fi
+    printf '   %s: your %s lines plus %s\n' "$OUT/exclude.txt" "$(grep -c . "$EXCL")" \
+        "$(( $(grep -c . "$OUT/exclude.txt") - $(grep -c . "$EXCL") )) for the data volume and the firmlinks"
+else
+    printf '   EXCLUDE_DATA=0: your exclude file as it is\n'
+fi
+run_exclude=$OUT/exclude.txt
+
 firmlinks='-'
 if [ "$SCAN" = 1 ]; then
     rm -rf "$OUT/work"
     # The command after -- is not run with --plan-only; it has to be there.
-    $SUDO "$BIN/mtree-segments" -p / -X "$EXCL" -w "$OUT/work" --plan-only \
+    $SUDO "$BIN/mtree-segments" -p / -X "$OUT/exclude.txt" -w "$OUT/work" --plan-only \
         -- "$MTREE" -c -x -K inode,type > "$OUT/plan.txt" 2>&1
     status=$?
     [ -z "$SUDO" ] || $SUDO chown -R "$(id -u):$(id -g)" "$OUT/work" 2>/dev/null
@@ -97,9 +134,13 @@ if [ "$SCAN" = 1 ]; then
     if [ "$status" -ne 0 ] || [ -z "$firmlinks" ]; then
         result "S1  the scan ran" FAIL "status $status; see $OUT/plan.txt"
         firmlinks='-'
+    elif [ -f "$OUT/work/segments/main/exclude.txt" ]; then
+        # Your patterns, and the paths the scan found mtree cannot read.
+        run_exclude=$OUT/work/segments/main/exclude.txt
+        printf '   the exclude file for mtree: %s (%s lines)\n' "$run_exclude" "$(grep -c . "$run_exclude")"
     fi
 else
-    printf '   skipped (SCAN=0)\n'
+    printf '   scan skipped (SCAN=0)\n'
 fi
 
 # ---------------------------------------------------------------------------
@@ -113,7 +154,7 @@ else
     report=$OUT/system.txt
     printf '   making %s (this takes a while)...\n' "$report"
     t0=$(date +%s)
-    $SUDO "$MTREE" -c -x -X "$EXCL" -K "$KEYS" -p / > "$report" 2> "$OUT/system.err"
+    $SUDO "$MTREE" -c -x -X "$run_exclude" -K "$KEYS" -p / > "$report" 2> "$OUT/system.err"
     mtree_status=$?
     printf '   done in %s s, exit status %s\n' "$(( $(date +%s) - t0 ))" "$mtree_status"
 fi
@@ -144,19 +185,21 @@ printf '%s\n' "$only_ls" | sed 's/^/      /'
 
 # ---------------------------------------------------------------------------
 printf '\n== 6. What duckdb-mtree check says\n\n'
-"$BIN/duckdb-mtree" check "$report" 2>&1 | head -3 | sed 's/^/   /'
-printf '   (exit status 4 means: not a report of the data volume, so not checked)\n'
+"$BIN/duckdb-mtree" check "$report" > "$OUT/check.txt" 2>&1
+check_status=$?
+sed 's/^/   /' "$OUT/check.txt"
+printf '   (exit status %s; 0 nothing found, 3 the report is wrong, 4 not checked)\n' "$check_status"
 
 # ---------------------------------------------------------------------------
 printf '\n== Result\n\n'
 q() { db -csv -noheader -c "$1"; }
 dups=$(q "SELECT count(*) FROM (SELECT path FROM mtree_entries WHERE path IS NOT NULL GROUP BY path HAVING count(*) > 1)")
-shared=$(q "SELECT count(*) FROM (SELECT inode FROM mtree_entries WHERE entry_type = 'dir' AND inode IS NOT NULL GROUP BY inode HAVING count(*) > 1)")
-rootdup=$(q "SELECT count(*) FROM mtree_entries WHERE inode = (SELECT inode FROM mtree_entries WHERE path = '.') AND path <> '.'")
+shared=$(q "SELECT count(*) FROM (SELECT inode FROM mtree_entries WHERE entry_type = 'dir' AND inode IS NOT NULL AND inode <> 2 GROUP BY inode HAVING count(*) > 1)")
+data_entries=$(q "SELECT count(*) FROM mtree_entries WHERE path LIKE './System/Volumes/Data/%'")
 
 [ "$firmlinks" = '-' ] || { [ "$firmlinks" -eq 0 ] \
     && result "S1  no firmlink found under / by the .. test" ok \
-    || result "S1  no firmlink found under / by the .. test" FAIL "$firmlinks found: mtree would be thrown off"; }
+    || result "S1  no firmlink found under / by the .. test" FAIL "$firmlinks found: mtree would be thrown off (is the data volume excluded?)"; }
 if [ -n "$REPORT" ]; then
     result "R1  mtree ran without errors" note "an existing report: what mtree wrote to stderr is not known"
 elif [ "$mtree_status" -eq 0 ] && [ ! -s "$OUT/system.err" ]; then
@@ -167,18 +210,23 @@ fi
 [ "$tree" = / ] \
     && result "R2  the report is of /" ok \
     || result "R2  the report is of /" FAIL "its header says '$tree'"
+[ "$data_entries" -eq 0 ] \
+    && result "R3  the data volume is not in the report" ok \
+    || result "R3  the data volume is not in the report" FAIL "$data_entries entries below ./System/Volumes/Data"
 [ "$dups" -eq 0 ] \
-    && result "R3  no path occurs twice" ok \
-    || result "R3  no path occurs twice" FAIL "$dups of them"
+    && result "R4  no path occurs twice" ok \
+    || result "R4  no path occurs twice" FAIL "$dups of them"
 [ "$shared" -eq 0 ] \
-    && result "R4  no two directories share an inode" ok \
-    || result "R4  no two directories share an inode" FAIL "$shared inodes"
-[ "$rootdup" -eq 0 ] \
-    && result "R5  nothing but the root has the root's inode" ok \
-    || result "R5  nothing but the root has the root's inode" FAIL "$rootdup entries"
+    && result "R5  no two directories share an inode (other than 2)" ok \
+    || result "R5  no two directories share an inode (other than 2)" FAIL "$shared inodes"
 [ -z "$only_report" ] \
     && result "R6  every top-level name is on ls -A /" ok \
     || result "R6  every top-level name is on ls -A /" FAIL "see section 5"
+case $check_status in
+    0) result "R7  duckdb-mtree check finds nothing wrong" ok ;;
+    3) result "R7  duckdb-mtree check finds nothing wrong" FAIL "it says the report is wrong; see $OUT/check.txt" ;;
+    *) result "R7  duckdb-mtree check finds nothing wrong" note "exit status $check_status" ;;
+esac
 
 printf '\nFiles are in %s/.\n' "$OUT"
 if [ "$fails" -eq 0 ]; then

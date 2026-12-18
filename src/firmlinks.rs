@@ -246,6 +246,16 @@ pub struct Intruder {
     pub below: usize,
 }
 
+/// Entries below `System/Volumes/Data` in a report of `/`: the data volume,
+/// which a report of the system volume should not have walked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataWalk {
+    /// Source line of the first of them.
+    pub line: u64,
+    /// How many entries are below `System/Volumes/Data`.
+    pub entries: usize,
+}
+
 /// What [`check`] found.
 #[derive(Clone, Debug)]
 pub struct CheckReport {
@@ -259,6 +269,15 @@ pub struct CheckReport {
     pub present: Vec<(String, u64)>,
     pub first_affected: Option<Affected>,
     pub intruders: Vec<Intruder>,
+    /// Whether the report is of the system volume, `/`, and was examined as
+    /// such. The firmlinks list is not applied to it.
+    pub system_volume: bool,
+    /// For a report of `/`: whether mtree walked into the data volume.
+    pub data_walked: Option<DataWalk>,
+}
+
+fn report_is_of_root(tree: &Option<String>) -> bool {
+    tree.as_deref() == Some("/")
 }
 
 /// The tree an mtree report was made from, from its `# tree: ...` header line.
@@ -290,9 +309,17 @@ fn report_tree(parsed: &Parsed) -> Option<String> {
 /// The list only describes the data volume, so the report is only examined if
 /// its header says it was made from `/System/Volumes/Data`, or `assume_data`
 /// is set.
+///
+/// A report of the system volume, `/`, is examined for one thing: whether mtree
+/// walked into the data volume through `System/Volumes/Data`. On a machine
+/// where `/` and the data volume have the same device number, `-x` does not
+/// stop it, and once in the data volume it meets the firmlinks. Such a report
+/// is wrong. (Walking the firmlinks by their names from `/` is a different
+/// matter: from there `..` leads back to `/`.)
 #[must_use]
 pub fn check(parsed: &Parsed, firmlinks: &[Firmlink], assume_data: bool) -> CheckReport {
     let tree = report_tree(parsed);
+    let tree_for_flag = tree.clone();
     let applicable = assume_data || tree.as_deref() == Some(DATA_VOLUME_ROOT);
 
     // (source line, path, entry type) of every entry, in report order. The
@@ -318,7 +345,20 @@ pub fn check(parsed: &Parsed, firmlinks: &[Firmlink], assume_data: bool) -> Chec
         present: Vec::new(),
         first_affected: None,
         intruders: Vec::new(),
+        system_volume: !assume_data && report_is_of_root(&tree_for_flag),
+        data_walked: None,
     };
+    if report.system_volume {
+        let prefix = format!("{}/", DATA_VOLUME_ROOT.trim_start_matches('/'));
+        let mut walk: Option<DataWalk> = None;
+        for &(line, path, _) in &rows {
+            if path.starts_with(&prefix) {
+                walk.get_or_insert(DataWalk { line, entries: 0 }).entries += 1;
+            }
+        }
+        report.data_walked = walk;
+        return report;
+    }
     if !applicable {
         return report;
     }
@@ -391,7 +431,13 @@ impl CheckReport {
 
     #[must_use]
     pub const fn verdict(&self) -> Verdict {
-        if !self.applicable {
+        if self.system_volume {
+            if self.data_walked.is_some() {
+                Verdict::Wrong
+            } else {
+                Verdict::Clean
+            }
+        } else if !self.applicable {
             Verdict::NotApplicable
         } else if !self.intruders.is_empty() {
             Verdict::Wrong
@@ -414,6 +460,28 @@ impl fmt::Display for CheckReport {
             self.tree.as_deref().unwrap_or("(not stated in the report)")
         )?;
         writeln!(f, "entries:  {}", self.entries)?;
+
+        if self.system_volume {
+            return match &self.data_walked {
+                Some(w) => writeln!(
+                    f,
+                    "\nmtree walked into the data volume: {} entries are below \
+                     {DATA_VOLUME_ROOT} (the first at line {}).\n\
+                     A report of the system volume should not have them. There, mtree met the\n\
+                     firmlinks and went on in the wrong directory, so those entries are not\n\
+                     reliable, and the data volume is in the report twice.\n\
+                     Leave out ./System/Volumes/Data (and the firmlinks, if the report is to\n\
+                     hold the system volume alone). -x does not do it: the system volume and\n\
+                     the data volume can have the same device number.\n\
+                     \nWRONG: the report of / contains the data volume.",
+                    w.entries, w.line
+                ),
+                None => writeln!(
+                    f,
+                    "\nOK: nothing is below {DATA_VOLUME_ROOT}, so mtree did not walk into the data volume."
+                ),
+            };
+        }
 
         if !self.applicable {
             writeln!(
@@ -720,14 +788,78 @@ sw              type=dir
 
     #[test]
     fn other_trees_are_not_checked_unless_asked() {
-        let other = REPORT_WRONG.replace("/System/Volumes/Data", "/");
+        let other = REPORT_WRONG.replace("/System/Volumes/Data", "/Users");
         let parsed = parse(&other).unwrap();
         let r = check(&parsed, &list(), false);
         assert_eq!(r.verdict(), Verdict::NotApplicable);
-        assert_eq!(r.tree.as_deref(), Some("/"));
+        assert_eq!(r.tree.as_deref(), Some("/Users"));
         assert!(r.present.is_empty() && r.intruders.is_empty());
         assert!(r.to_string().contains("Not checked"));
         assert_eq!(check(&parsed, &list(), true).verdict(), Verdict::Wrong);
+    }
+
+    /// A report of `/` that went into the data volume, like a real one made with
+    /// `-x` on a machine where `/` and the data volume share a device number: the
+    /// directory `System` of the data volume holds what `/System` holds.
+    const REPORT_ROOT_WALKED_DATA: &str = "\
+#\t   tree: /
+# .
+/set type=file
+.               type=dir
+# ./System
+System          type=dir
+# ./System/Library
+Library         type=dir
+# ./System/Library/Foo
+Foo             type=dir
+..
+..
+# ./System/Volumes
+Volumes         type=dir
+# ./System/Volumes/Data
+Data            type=dir
+# ./System/Volumes/Data/System
+System          type=dir
+# ./System/Volumes/Data/System/Library
+Library         type=dir
+..
+..
+..
+..
+..
+..
+";
+
+    #[test]
+    fn a_report_of_the_system_volume_that_walked_the_data_volume_is_wrong() {
+        let parsed = parse(REPORT_ROOT_WALKED_DATA).unwrap();
+        let r = check(&parsed, &list(), false);
+        assert!(r.system_volume && !r.applicable);
+        // Data itself is the mount point; `System` and `System/Library` are below it.
+        assert_eq!(r.data_walked.as_ref().map(|w| w.entries), Some(2));
+        assert_eq!(r.verdict(), Verdict::Wrong);
+        assert!(r.to_string().contains("WRONG"), "{r}");
+    }
+
+    #[test]
+    fn a_report_of_the_system_volume_without_the_data_volume_is_clean() {
+        let text = REPORT_ROOT_WALKED_DATA
+            .lines()
+            .take_while(|l| !l.starts_with("# ./System/Volumes/Data/System"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n..\n..\n..\n";
+        let r = check(&parse(&text).unwrap(), &list(), false);
+        assert!(r.system_volume && r.data_walked.is_none(), "{r}");
+        assert_eq!(r.verdict(), Verdict::Clean);
+        assert!(r.to_string().contains("OK"), "{r}");
+    }
+
+    #[test]
+    fn a_report_of_the_system_volume_is_checked_as_the_data_volume_only_if_asked() {
+        let parsed = parse(REPORT_ROOT_WALKED_DATA).unwrap();
+        let r = check(&parsed, &list(), true);
+        assert!(!r.system_volume && r.applicable);
     }
 
     #[test]

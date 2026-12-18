@@ -22,11 +22,13 @@ also where `export` writes when no output file is given.
 thrown off by firmlinks (see the README). The list of firmlinks is read from
 /usr/share/firmlinks unless --firmlinks names another file. Only reports whose
 header says they were made from /System/Volumes/Data are examined, unless
---assume-data is given. To check a database, export it into the check:
+--assume-data is given. A report of the system volume, `/`, is examined for
+one thing: whether mtree walked into /System/Volumes/Data, which it should not
+have. To check a database, export it into the check:
   duckdb-mtree export in.duckdb | duckdb-mtree check -
 
 Exit status of `check`: 0 nothing found, 3 the report is wrong or possibly
-affected, 4 the report was not of the data volume and so not checked. Any
+affected, 4 the report was of neither volume and so not checked. Any
 other failure exits with status 1.";
 
 fn main() -> Result<ExitCode> {

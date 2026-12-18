@@ -65,6 +65,34 @@ the sample mtree exclude file included in this repository
 for use on macOS Catalina systems when running mtree over
 the read-only system volume 'Macintosh HD'.
 
+**On some machines this command does not give a report of the system volume.**
+`-x` only works if the data volume has another device number than `/`. On the
+Mac this was tested on, `stat -f %d / /System/Volumes/Data /Applications`
+prints the same number three times, so mtree walked into
+`/System/Volumes/Data`. There the firmlinks threw it off as described
+under "Firmlinks on the Data volume": the report held the data volume
+twice (once by the firmlink names, once below `System/Volumes/Data`), the
+directory `System/Volumes/Data/System` held what `/System` holds
+(473,950 entries), and mtree stopped at `SystemKey` ("Operation not
+permitted"), so the report was cut short. `duckdb-mtree check` recognises
+such a report (exit status 3).
+
+What is needed is an exclude file that leaves out the data volume and its
+firmlinks. From `/` the firmlinks themselves are not a problem (`..` leads
+back to `/`), but they are the data volume's files, which belong to the other
+report:
+
+```zsh
+cp mtree_excl_macOS_Catalina_Macintosh_HD.txt mtree_excl_Macintosh_HD.txt
+echo ./System/Volumes/Data >> mtree_excl_Macintosh_HD.txt
+awk -F'\t' '$1 ~ /^\// { print "." $1 }' /usr/share/firmlinks >> mtree_excl_Macintosh_HD.txt
+```
+
+Then add the paths mtree cannot read with `mtree-exclude-disallowed-files`
+(see below), run the `mtree` command above with that exclude file, and check
+the result with `duckdb-mtree check`. `scripts/probe-system-volume.sh` does
+all of this and tests the result (see "Probing how mtree behaves").
+
 The provided sample exclude file tells mtree to ignore
 some special files and directories found on the read-only
 system volume in macOS Catalina.
@@ -171,7 +199,12 @@ Use `--assume-data` for a report without such a header. The list is read
 from `/usr/share/firmlinks`. If the report was made on another machine,
 copy that file from it and name it with `--firmlinks <file>`.
 
-It reports:
+A report of the system volume, with `tree: /`, is examined for one thing:
+whether mtree walked into `/System/Volumes/Data` (see "'Macintosh HD'
+read-only system volume" above). If entries below it are found the report is
+wrong and the exit status is 3; if not, the report is `OK`.
+
+For a report of the data volume, it reports:
 
 - the firmlink directories that appear in the report;
 - the first entry that follows one of them, since every entry from there on
@@ -769,13 +802,18 @@ need `cargo build --release` first and are run from the repository root.
   same text, and that the exclude lines `mtree-exclude-disallowed-files` appends
   for unreadable files with such names really keep mtree away from them. Run it
   as an ordinary user; it needs no sudo and takes seconds.
-- `scripts/probe-system-volume.sh` tests whether a report of the system volume
-  (`mtree -p /`) shows signs of the firmlink problem: where `..` leads from the
-  firmlinks, whether the `..` test finds firmlinks under `/`, and, in a
-  database made from the report, paths that occur twice and directories that
-  share an inode (`scripts/system-volume-checks.sql`). `REPORT=<file>` uses a
-  report you already have; otherwise it makes one, which takes a long time.
-  It needs the `duckdb` command.
+- `scripts/probe-system-volume.sh` makes a report of the system volume
+  (`mtree -p /`) the way that avoids the data volume, and tests it. It shows
+  the macOS version, where `..` leads from the firmlinks and their device
+  numbers, builds an exclude file that leaves out the data volume and the
+  firmlinks of `/usr/share/firmlinks`, scans `/` to find what mtree cannot
+  read, and makes the report with that. In a database made from the report it
+  looks for the data volume, paths that occur twice and directories that share
+  an inode (`scripts/system-volume-checks.sql`), compares the top-level names
+  with `ls -A /`, and runs `duckdb-mtree check`. `REPORT=<file>` tests a report
+  you already have; `EXCLUDE_DATA=0` leaves the data volume in, to see what
+  that does. Making the report takes a long time. It needs the `duckdb`
+  command.
 
 Both print one line per check, `ok` or `FAIL`, and end with the number of
 failures.
