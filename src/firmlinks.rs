@@ -616,6 +616,26 @@ mod tests {
         assert_eq!(l[15].rel(), b"./usr/local");
     }
 
+    /// The exclude file for the system volume of Catalina leaves out the data
+    /// volume and every firmlink of the list, because `-x` does not (the two
+    /// volumes have the same device number there), and `.fseventsd`.
+    #[test]
+    fn the_catalina_exclude_file_for_the_system_volume_matches_the_list() {
+        let file = include_str!("../mtree_excl_macOS_Catalina_Macintosh_HD.txt");
+        let mut expected: Vec<String> = vec!["./.fseventsd".into(), "./System/Volumes/Data".into()];
+        expected.extend(
+            parse_firmlinks(CATALINA)
+                .unwrap()
+                .iter()
+                .map(|f| format!(".{}", f.system_path)),
+        );
+        let mut got: Vec<&str> = file.lines().collect();
+        let mut want: Vec<&str> = expected.iter().map(String::as_str).collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn rejects_malformed_lists() {
         assert!(parse_firmlinks("/onlyonecolumn\n").is_err());

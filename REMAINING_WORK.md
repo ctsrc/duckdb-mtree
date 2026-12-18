@@ -11,6 +11,7 @@ Labels used below: **[observed]** seen on the machine, **[inferred]** follows fr
 | `duckdb-mtree check` | Done. Flags firmlink damage in a data-volume report (verdict on the real old report: `WRONG`, exit 3), and, since W5, a report of `/` that walked into the data volume (real one: `WRONG`, 717,598 of 1,276,952 entries). |
 | `mtree-exclude-disallowed-files`, `mtree-bisect` | Done and tested against a fake `mtree` on Linux. Firmlink detection has only been tested with symlink stand-ins. |
 | `mtree-segments` | Written (W2). Tested on Linux only: directories stand in for firmlinks, a shell script for mtree (50 tests without DuckDB pass here: `cargo test --lib -- --skip roundtrip_` against a type-only stub of the `duckdb` crate; the whole suite, 56 tests, is run on the Mac). The SQL it writes was run in Python DuckDB 2.0.1 (the crate bundles 1.x). **Run on the real data volume (macOS Catalina) on 2026-12-15: all 18 segments verified, see W2.** |
+| A **correct** report of the system volume | **Done [observed, macOS 10.15.8].** With `./System/Volumes/Data` and the firmlinks excluded (`scripts/probe-system-volume.sh`): 489,469 entries, mtree without errors, `check` OK. `-x` alone does not work on that version (same device number as the data volume). |
 | A **correct** report of the data volume | **Done [observed].** Produced with `mtree-segments` and verified (W2): 18 of 18 segments start where they should, the main report is `OK`, no path occurs twice, the combined view agrees with the loader's counts, and every segment database exports back to its report. |
 
 ## 1. Known issues, with repro
@@ -118,18 +119,23 @@ Applies only to reports whose header says `tree: /System/Volumes/Data` (else exi
 - **To do on the Mac:** `cargo build --release`, then the export loop of W2 again (no need to import again: the databases are right).
 - **Other keywords** the volume has not shown (`sha256digest`, `device`, `resident`...) are refused at import, by design.
 
-### W5. The 'Macintosh HD' system volume (P2)
-**Result [observed, Mac, 2026-12-17], `scripts/probe-system-volume.sh` with the exclude file of the README:**
+### W5. The 'Macintosh HD' system volume (closed)
+**First run [observed, Mac, macOS 10.15.8, 2026-12-17], `scripts/probe-system-volume.sh` with the exclude file of the README:**
 - From `/`, `..` leads back to `/` for the firmlinks (`/Applications/..`, `/Library/..` → `/`; `/usr/local/..` → `/usr`). So walking them by their names from `/` is consistent, as inferred.
 - But **`stat -f %d` gives the same device number (16777220) for `/`, `/Applications`, `/Library`, `/Users`, `/usr/local`, `/private` and `/System/Volumes/Data`**. So `-x` cannot keep mtree out of the data volume: it walked into `/System/Volumes/Data`. That is very probably also why `-x` failed in K3 (W9).
 - Inside it the firmlinks threw mtree off as in K1: `./System/Volumes/Data/System` has 473,950 entries (`Library` 388,414, `Applications` 63,923, `iOSSupport` 21,514, `DriverKit` 96: the counts of the real `/System`), against the 473,941 of the original K1 report. 717,598 of the 1,276,952 entries are below `System/Volumes/Data`; 119,073 directories occur under two paths (once by the firmlink name, once below Data), the one other shared inode is 2, the root of every APFS volume (`.` and the mounted `/Volumes/Claude`).
 - The report is **truncated**: mtree stopped at `private/var/db/SystemKey` ("Operation not permitted", exit 1) after 6,204 s, before `Users`, `Volumes`, `bin`, `usr`... The exclude file of the README has no entry for it; the scan found 28 paths mtree cannot read in `/`.
 - The `..` test of `mtree-segments` found 17 firmlinks under `/`: all below `System/Volumes/Data`, none at `/Applications` etc. (consistent there).
-- The paths in the reports (`Library/Apple/System/...`) suggest the machine does not run Catalina, as the README says. The probe now prints `sw_vers`; the README's "Catalina" needs checking against it.
+- **The machine is macOS 10.15.8, build 19H2036** (`sw_vers`), i.e. Catalina, as the README says. (An earlier version of this note said the paths in the reports suggested a newer macOS; that was wrong, `Library/Apple/System/...` exists on Catalina.)
 
 **Done in code:** `duckdb-mtree check` recognises a report of `/` that walked into the data volume (exit 3; the real report: WRONG, 717,598 entries). The probe was rewritten: it builds an exclude file with `./System/Volumes/Data` and the firmlinks of `/usr/share/firmlinks`, scans `/` with that, makes the report with the scan's exclude file (so `SystemKey` does not stop it), and tests the result (inode 2 is no longer suspicious). The README documents the exclude file. Tested here on the real report and on a Linux `/`.
 
-**Still to do on the Mac:** run `scripts/probe-system-volume.sh` again (a new report of `/`, perhaps 30–60 min) and send the output. Expected: S1, R1–R7 all ok, `check` says OK. If R6 (a top-level name not on `ls -A /`) or R5 fail, look at what they show. Then update the exclude file `mtree_excl_macOS_Catalina_Macintosh_HD.txt` (see `probe-system-volume/exclude.txt` for the lines), and say which macOS versions this was seen on.
+**Second run [observed, Mac, macOS 10.15.8, 2026-12-18], with the data volume and the 18 firmlinks of `/usr/share/firmlinks` excluded (S1, R1–R7 all ok):**
+- The scan (10:42) found 0 firmlinks, 0 newly unreadable paths, 19 patterns matched, 1 mount point skipped. The exclude file had your 1 line plus 19 for the data volume and the firmlinks.
+- mtree ran 1,383 s, exit status 0, nothing on stderr. The report has 489,469 entries (`System` 470,145, `usr` 19,215, `sbin` 62, `bin` 37, and 9 top-level files and symlinks). Nothing is below `System/Volumes/Data`, no path occurs twice, no directory shares an inode (other than 2), and every top-level name is on `ls -A /`. `duckdb-mtree check` says OK (exit 0).
+- Not in the report, as intended: `Applications`, `Library`, `Users`, `Volumes`, `cores`, `opt`, `private` (the firmlinks) and `.fseventsd`.
+- So: **a report of the system volume on Catalina is correct if the data volume and the firmlinks are excluded**; `-x` alone is not enough. The README documents the exclude file (recipe with `awk`) and the probe script does it all.
+- Done: `mtree_excl_macOS_Catalina_Macintosh_HD.txt` in the repository root had only `./.fseventsd` (seen on the Mac); it now has that line, `./System/Volumes/Data` and the 18 firmlinks of Catalina (20 lines, the same as the exclude file of the second run), and a test (`the_catalina_exclude_file_for_the_system_volume_matches_the_list`) keeps it in step with the list. It is specific to Catalina; on another version, make it with the README recipe. Other macOS versions were not tried.
 
 ### W6. Robustness of the path stack (P3)
 `DirStack` only ever truncates the stack to a comment's path. Untested: reports from other mtree implementations (FreeBSD/NetBSD loop output), reports without `# path` comments (no correction), a hand-written comment naming a shallower directory right before a `..` (would truncate wrongly), names with trailing spaces (the trimmed comment no longer matches, so there is no correction). Add tests and decide what to do if the stack is non-empty at end of file (currently silent).
@@ -153,7 +159,7 @@ Confirm that mtree steps back with `..` and where `-x` fails: `sudo fs_usage -w 
 - Keywords other than those in `build_row` (for example `sha256digest`) fail the import by design.
 
 ## 3. Suggested order
-W1 (items 2, 3, 5) → W5 (`scripts/probe-system-volume.sh` again) → W6 / W8 → W9 → W10. W2, W3, W4 and W7 are closed.
+W1 (items 2, 5) → W6 / W8 → W9 → W10. W2, W3, W4, W5 and W7 are closed.
 
 ## 4. Where things are
 `src/disallowed.rs` (scanner, exclude file, ddmin), `src/firmlinks.rs` (list, `..` test, `check`), `src/segments.rs` (segments: pattern derivation, scan, run, verify, SQL, import script), `src/lib.rs` (parse, `DirStack`, render, load, export), `src/bin/{duckdb-mtree,mtree-exclude-disallowed-files,mtree-bisect,mtree-segments}.rs`, `src/tests/{roundtrip,paths,segments}.rs`, `testdata/mtree_out/loop_and_links.txt` (real excerpt: symlinks and the loop).

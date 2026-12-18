@@ -3,8 +3,8 @@
 # ('Macintosh HD', `mtree -p /`) affected by firmlinks like the report of the data
 # volume was? (W5 in REMAINING_WORK.md)
 #
-# What this found the first time (a Mac whose `/` and `/System/Volumes/Data` have
-# the same device number): from `/` the firmlinks are consistent (`..` leads back
+# What this found the first time (macOS 10.15.8, where `/` and
+# `/System/Volumes/Data` have the same device number): from `/` the firmlinks are consistent (`..` leads back
 # to `/`), but `-x` does not stop mtree from walking into /System/Volumes/Data,
 # and in there the firmlinks throw it off as before (K1). So a report of `/` made
 # as the README says contained the data volume twice, with the system volume's
