@@ -78,7 +78,6 @@ final code on the Mac, a few small decisions, and release housekeeping.
 - Confirm CI (build, test, clippy `-Dwarnings`, fmt) is green on GitHub. It runs
   the DuckDB tests on Linux, so the old worry that they cannot be built in a
   sandbox no longer matters.
-- Shrink the repository, see below.
 
 ## Won't do
 - Find out what mtree does with `..` after a firmlink (`fs_usage`, `dtruss`) and
