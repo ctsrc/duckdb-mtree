@@ -426,3 +426,56 @@ fn the_sql_and_the_script_name_every_segment() {
     )));
     assert!(sh.contains("rm -f "));
 }
+
+#[test]
+fn the_import_script_runs_and_calls_the_importer_once_per_segment() {
+    // The text of the script is checked above; this runs it. The importer is a
+    // stand-in that records its arguments and makes the database file, in a
+    // directory with an apostrophe in its name so that the quoting is exercised.
+    let f = fixture("run_sh");
+    let segs = scan_segments(&f.cfg, standin, &mut |_| {}).unwrap();
+    let work = &f.cfg.work;
+    let t = TempDir::new("importer");
+    let dir = t.0.join("it's");
+    fs::create_dir_all(&dir).unwrap();
+    let importer = dir.join("duckdb-mtree");
+    fs::write(
+        &importer,
+        "#!/bin/sh\n[ \"$1\" = import ] || exit 64\n\
+         echo \"$2|$3|$4\" >> \"$(dirname \"$0\")/calls.txt\"\n: > \"$3\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&importer, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let script = work.join("import.sh");
+    let sh = import_script(work, &segs, importer.to_str().unwrap()).unwrap();
+    fs::write(&script, sh).unwrap();
+    let run = || {
+        std::process::Command::new("sh")
+            .arg(&script)
+            .status()
+            .unwrap()
+    };
+
+    assert!(run().success());
+    let calls = fs::read_to_string(dir.join("calls.txt")).unwrap();
+    assert_eq!(calls.lines().count(), segs.len(), "{calls}");
+    for seg in &segs {
+        let db = work.join("db").join(format!("{}.duckdb", seg.name));
+        assert!(db.is_file(), "{}", db.display());
+        let report = seg.report();
+        assert!(
+            calls.contains(&format!("{}|{}|", report.display(), db.display())),
+            "{calls}"
+        );
+    }
+    // A second run replaces the databases instead of failing on them.
+    assert!(run().success());
+    let calls = fs::read_to_string(dir.join("calls.txt")).unwrap();
+    assert_eq!(calls.lines().count(), 2 * segs.len());
+
+    // An importer that fails stops the script with a failure status.
+    let sh = import_script(work, &segs, "/bin/false").unwrap();
+    fs::write(&script, sh).unwrap();
+    assert!(!run().success());
+}

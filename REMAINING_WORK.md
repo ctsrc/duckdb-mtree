@@ -6,8 +6,8 @@ Anything not listed under "Verified" has not been run on a Mac.
 ## State
 
 The goal is a lossless mtree → DuckDB → mtree roundtrip, plus correct reports of
-a Catalina machine. The functionality is complete. What is left is one run of
-`scripts/verify-head.sh` on the Mac and release housekeeping.
+a Catalina machine. The functionality is complete. What is left is peak-memory
+figures from the Mac and release housekeeping.
 
 **Verified on the Mac**
 - Correct report of the system volume (489,469 entries, `check` OK). `-x` alone
@@ -22,19 +22,28 @@ a Catalina machine. The functionality is complete. What is left is one run of
 - Keyword order (`xattrsdigest`, `acldigest`) fixed. All 18 segment reports and
   databases render byte-identically to the original reports (228,665 entries).
   That comparison used a Python DuckDB dump plus the library's renderer, **not**
-  the `duckdb-mtree export` command.
+  the `duckdb-mtree export` command. The command itself has since been checked
+  on the system-volume report (below); the segment databases have not been
+  exported with it.
 - `scripts/probe-escapes.sh`: `?` is written as `\077`; names with `? * [ ] \`,
   spaces, `'` and non-ASCII survive import → export; Apple's mtree honours
   backslash escapes in exclude files.
-- The small roundtrip tests (`a`, `b`, `b_surfer`, `loop_and_links`) passed on
-  2026-12-16, before several later changes.
+- `scripts/verify-head.sh` at `0d0a143` (2026-12-19): `cargo test --release`
+  passes, 68 tests, including the two real-data roundtrips. The system-volume
+  report (227 MiB, 489,469 entries, 598,310 rows with the `..` rows) goes
+  through the real commands: `import` 18 s, `check` 9 s (OK), `export` 14 s, and
+  the exported text is byte-identical to the report. No peak-memory figures:
+  that run's script found no way to measure them on macOS 10.15.8 (fixed since).
 
 **Verified on Linux (2026-12-19)**
-- `cargo test --release` passes in full, 68 tests, including the two real-data
-  roundtrips `roundtrip_data_main_segment` and `roundtrip_data_segment_root` that
-  had never run. It was linked against the prebuilt libduckdb 1.5.6 instead of
-  the bundled build, so the Mac and CI runs still count. `cargo clippy
-  --all-targets --all-features -- -Dwarnings` and `cargo fmt --check` are clean.
+- `cargo test --release` passes in full, 69 tests, including the two real-data
+  roundtrips `roundtrip_data_main_segment` and `roundtrip_data_segment_root`. It
+  was linked against the prebuilt libduckdb 1.5.6 instead of the bundled build.
+  `cargo clippy --all-targets --all-features -- -Dwarnings` and `cargo fmt
+  --check` are clean.
+- A test runs the `import.sh` that `mtree-segments` writes, with a stand-in
+  importer in a directory with an apostrophe in its name: quoting, `mkdir`,
+  `rm -f` on a second run, and the failure status are exercised.
 - `scripts/verify-head.sh` was run here against small real reports and with a
   corrupted report, and it flags the difference.
 
@@ -44,24 +53,21 @@ a Catalina machine. The functionality is complete. What is left is one run of
 
 ## Left to do
 
-### 1. Verify HEAD on the Mac (required, about 1 hour)
-Run `scripts/verify-head.sh` from the repository root and send the output. It:
-1. builds and runs `cargo test --release` on the Mac. The segment tests use a
-   shell script that stands in for `mtree`, and that is where the Mac differed
-   from Linux before;
-2. runs `segments_work/import.sh`, then exports every segment database with the
-   real `duckdb-mtree export` and compares it byte for byte with its report.
-   This is the first test of `import.sh` and of `export` on real data;
-3. imports a big report (by default `probe-system-volume/system.txt`, 238 MB; set
-   `BIG=` for another), runs `check` on it, exports it again and compares, with
-   time and peak memory of each step. Both `import` and `check` read the whole
-   report into memory. If that is a problem, say so in the README rather than
-   rewriting the reader.
+### 1. Peak memory on the Mac (required, a few minutes)
+`import` and `check` read the whole report into memory, and the Mac run gave no
+figures. Run `SKIP_TESTS=1 scripts/verify-head.sh` and send the output; the big
+report gives import, `check` and export with time and peak memory. If the peak is
+a problem, say so in the README rather than rewriting the reader.
 
-When every line says `ok`, move the results to "Verified on the Mac" and delete
-this section.
+### 2. `import.sh` and the segment databases (optional, about 1 hour)
+Step 2 of `verify-head.sh` was skipped: there was no `segments_work/` in the
+repository root. It needs the work directory of a finished `mtree-segments` run
+(`WORK=<dir>`), or a new run, which takes about an hour and needs sudo. It would
+be the first run of the real importer through `import.sh`, and of `export` on
+the segment databases. The value is small now: a test runs `import.sh`, and the
+real `export` is verified on a real report.
 
-### 2. Release housekeeping
+### 3. Release housekeeping
 - Add a `LICENSE` file. `Cargo.toml` says ISC, but the repository has no license
   text.
 - Bump the version. `Cargo.toml` now has `readme`, `keywords`, `categories` and

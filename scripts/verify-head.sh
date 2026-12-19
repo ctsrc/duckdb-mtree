@@ -29,6 +29,7 @@
 #     SKIP_IMPORT=0         1 does not run import.sh again in step 2
 #     KEEP=0                1 keeps the big database, Parquet file and export
 #     FIRMLINKS=/usr/share/firmlinks   the list `check` reads
+#     TIME_BIN=/usr/bin/time           what measures time and peak memory
 #
 # One line per check, `ok` or `FAIL`, then the numbers. Everything the commands
 # wrote is in $OUT/*.log; $OUT/*.time has the output of /usr/bin/time.
@@ -67,32 +68,37 @@ tail_of() { # tail_of <file>: the end of a log, indented, after a failure
 
 # --- how to measure time and peak memory ------------------------------------
 # macOS and BSD: /usr/bin/time -l (bytes on macOS, kilobytes elsewhere).
-# GNU: /usr/bin/time -v (kilobytes). Found by trying, not by name.
+# GNU: /usr/bin/time -v (kilobytes). Found by trying, not by name. The output of
+# time goes to stderr, so no `-o` is used: a version that used it found no memory
+# figure on macOS 10.15.8.
+TIME_BIN=${TIME_BIN:-/usr/bin/time}
 TIME_STYLE=none
-if [ -x /usr/bin/time ]; then
-    if /usr/bin/time -l -o "$OUT/.probe.time" true >/dev/null 2>&1 \
-        && grep -qi 'maximum resident set size' "$OUT/.probe.time" 2>/dev/null; then
+if [ -x "$TIME_BIN" ]; then
+    if "$TIME_BIN" -l true >/dev/null 2>"$OUT/.probe-l.time" \
+        && grep -qi 'maximum resident set size' "$OUT/.probe-l.time"; then
         TIME_STYLE=bsd
-    elif /usr/bin/time -v -o "$OUT/.probe.time" true >/dev/null 2>&1 \
-        && grep -q 'Maximum resident set size' "$OUT/.probe.time" 2>/dev/null; then
+    elif "$TIME_BIN" -v true >/dev/null 2>"$OUT/.probe-v.time" \
+        && grep -q 'Maximum resident set size' "$OUT/.probe-v.time"; then
         TIME_STYLE=gnu
     fi
 fi
-rm -f "$OUT/.probe.time"
 RSS_DIV=1048576
 [ "$(uname -s)" = Darwin ] || RSS_DIV=1024
 
 # measured <name> <command...>: run it with stdout and stderr in $OUT/<name>.log.
-# Sets M_RC (exit status), M_SECS (whole seconds) and M_MB (peak memory in MB,
-# or n/a).
+# Sets M_RC (exit status), M_SECS (whole seconds) and M_MB (peak memory in MiB,
+# or n/a). time prints to stderr, so the command runs inside `sh -c`, which
+# redirects the command's own output to the log; what time printed is left for
+# $OUT/<name>.time.
 measured() {
     m_name=$1; shift
     m_log="$OUT/$m_name.log"; m_tf="$OUT/$m_name.time"
     rm -f "$m_tf"
     m_t0=$(date +%s)
+    # shellcheck disable=SC2016  # the quotes are meant: the inner sh expands them
     case $TIME_STYLE in
-        bsd) /usr/bin/time -l -o "$m_tf" "$@" > "$m_log" 2>&1 ;;
-        gnu) /usr/bin/time -v -o "$m_tf" "$@" > "$m_log" 2>&1 ;;
+        bsd) "$TIME_BIN" -l sh -c '"$@" > "$0" 2>&1' "$m_log" "$@" 2> "$m_tf" ;;
+        gnu) "$TIME_BIN" -v sh -c '"$@" > "$0" 2>&1' "$m_log" "$@" 2> "$m_tf" ;;
         *) "$@" > "$m_log" 2>&1 ;;
     esac
     M_RC=$?
@@ -105,6 +111,20 @@ measured() {
     [ -n "$M_MB" ] || M_MB=n/a
 }
 mb_of() { awk -v n="$(wc -c < "$1")" 'BEGIN { printf "%d", n / 1048576 + 0.5 }'; }
+# peak_str [report size in MiB]: the peak of the last `measured` run, as "n/a",
+# "118 MiB" or, with a size, "118 MiB = 0.5x the report".
+peak_str() {
+    case $M_MB in
+        n/a) printf 'n/a' ;;
+        *)
+            if [ "${1:-0}" -gt 0 ]; then
+                awk -v m="$M_MB" -v s="$1" 'BEGIN { printf "%d MiB = %.1fx the report", m, m / s }'
+            else
+                printf '%s MiB' "$M_MB"
+            fi
+            ;;
+    esac
+}
 
 # --- 0. the machine ---------------------------------------------------------
 printf '\n== 0. The machine\n\n'
@@ -118,8 +138,13 @@ head=$(git rev-parse --short HEAD 2>/dev/null || echo '?')
 dirty=''; [ -n "$(git status --porcelain 2>/dev/null)" ] && dirty=' (uncommitted changes)'
 printf '   HEAD %s%s\n' "$head" "$dirty"
 case $TIME_STYLE in
-    none) printf '   /usr/bin/time does not report memory here: peak memory will be n/a\n' ;;
-    *) printf '   time and peak memory: /usr/bin/time (%s style)\n' "$TIME_STYLE" ;;
+    none)
+        printf '   %s does not report memory here: peak memory will be n/a. What it said:\n' "$TIME_BIN"
+        for f in "$OUT/.probe-l.time" "$OUT/.probe-v.time"; do
+            [ -f "$f" ] && { printf '     %s:\n' "$(basename "$f")"; head -n 3 "$f" | sed 's/^/       /'; }
+        done
+        ;;
+    *) printf '   time and peak memory: %s (%s style)\n' "$TIME_BIN" "$TIME_STYLE" ;;
 esac
 
 # --- 1. build and test ------------------------------------------------------
@@ -173,7 +198,7 @@ else
         n=0
         for f in "$WORK"/db/*.duckdb; do [ -f "$f" ] && n=$((n + 1)); done
         if [ "$M_RC" -eq 0 ] && [ "$n" -gt 0 ]; then
-            result "I1 import.sh imports every segment report" ok "$n databases, $M_SECS s, peak $M_MB MB"
+            result "I1 import.sh imports every segment report" ok "$n databases, $M_SECS s, peak $(peak_str)"
         else
             result "I1 import.sh imports every segment report" FAIL "exit status $M_RC, $n databases"
             tail_of "$OUT/import-all.log"
@@ -195,8 +220,8 @@ else
         measured "export-$name" "$DM" export "$db" "$OUT/export/$name.txt"
         if [ "$M_RC" -eq 0 ] && cmp -s "$OUT/export/$name.txt" "$report"; then
             good=$((good + 1))
-            printf '   ok    %-34s %6s MB report, %3s s, peak %s MB\n' \
-                "$name" "$(mb_of "$report")" "$M_SECS" "$M_MB"
+            printf '   ok    %-34s %6s MiB report, %3s s, peak %s\n' \
+                "$name" "$(mb_of "$report")" "$M_SECS" "$(peak_str)"
             rm -f "$OUT/export/$name.txt"
         else
             bad="$bad $name"
@@ -222,15 +247,14 @@ if [ ! -f "$BIG" ]; then
     result "L3 export is identical to the report" skipped "no $BIG"
 else
     size=$(mb_of "$BIG")
-    printf '   report: %s (%s MB)\n\n' "$BIG" "$size"
+    printf '   report: %s (%s MiB)\n\n' "$BIG" "$size"
     big_db="$OUT/big.duckdb"; big_stage="$OUT/big_staged.parquet"; big_back="$OUT/big_export.txt"
     rm -f "$big_db" "$big_db.wal" "$big_stage" "$big_back"
 
-    ratio() { awk -v m="$1" -v s="$2" 'BEGIN { if (m ~ /^[0-9]+$/ && s > 0) printf "%.1fx the report", m / s; else printf "n/a" }'; }
 
     measured big-import "$DM" import "$BIG" "$big_db" "$big_stage"
     if [ "$M_RC" -eq 0 ]; then
-        result "L1 import of the big report" ok "$M_SECS s, peak $M_MB MB = $(ratio "$M_MB" "$size"); $(tail -n 1 "$OUT/big-import.log")"
+        result "L1 import of the big report" ok "$M_SECS s, peak $(peak_str "$size"); $(grep '^loaded' "$OUT/big-import.log" | tail -n 1)"
         imported=1
     else
         result "L1 import of the big report" FAIL "exit status $M_RC"
@@ -241,14 +265,14 @@ else
     measured big-check "$DM" check --firmlinks "$FIRMLINKS" "$BIG"
     verdict=$(grep -E '^(OK|WRONG|POSSIBLY AFFECTED|Not checked)' "$OUT/big-check.log" | head -n 1)
     case $M_RC in
-        0|3|4) result "L2 check does not fail" ok "exit status $M_RC, $M_SECS s, peak $M_MB MB = $(ratio "$M_MB" "$size"); ${verdict:-no verdict line}" ;;
+        0|3|4) result "L2 check does not fail" ok "exit status $M_RC, $M_SECS s, peak $(peak_str "$size"); ${verdict:-no verdict line}" ;;
         *) result "L2 check does not fail" FAIL "exit status $M_RC"; tail_of "$OUT/big-check.log" ;;
     esac
 
     if [ "$imported" -eq 1 ]; then
         measured big-export "$DM" export "$big_db" "$big_back"
         if [ "$M_RC" -eq 0 ] && cmp -s "$big_back" "$BIG"; then
-            result "L3 export is identical to the report" ok "$M_SECS s, peak $M_MB MB = $(ratio "$M_MB" "$size")"
+            result "L3 export is identical to the report" ok "$M_SECS s, peak $(peak_str "$size")"
             [ "$KEEP" = 1 ] || rm -f "$big_db" "$big_db.wal" "$big_stage" "$big_back"
         else
             result "L3 export is identical to the report" FAIL "exit status $M_RC; $(cmp "$big_back" "$BIG" 2>&1 | head -n 1)"
