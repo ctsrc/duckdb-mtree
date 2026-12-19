@@ -13,7 +13,10 @@ final code on the Mac, a few small decisions, and release housekeeping.
 - Correct report of the system volume (489,469 entries, `check` OK). `-x` alone
   does not work on 10.15.8, because `/` and `/System/Volumes/Data` share a
   device number. The sample exclude file now holds the data volume and the 18
-  firmlinks.
+  firmlinks. Reproduced on 2026-12-19 with `scripts/probe-system-volume.sh`:
+  same 489,469 entries and the same split by top-level name (`System` 470,145,
+  `usr` 19,215, `sbin` 62, `bin` 37), checks S1 and R1-R7 all ok, 37 minutes in
+  all with a single password prompt.
 - Correct report of the data volume via `mtree-segments`: 18 of 18 segments start
   in the right directory, the main report is `check` OK, no path occurs twice.
 - Keyword order (`xattrsdigest`, `acldigest`) fixed. All 18 segment reports and
