@@ -1,6 +1,6 @@
 # Remaining work
 
-Version 0.4.0. Tested on macOS Catalina 10.15.8 (APFS) with Apple's `mtree`.
+Tested on macOS Catalina 10.15.8 (APFS) with Apple's `mtree`.
 Anything not listed under "Verified" has not been run on a Mac.
 
 ## State
