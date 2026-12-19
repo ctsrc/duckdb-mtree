@@ -2,4 +2,5 @@
 /bisect_work
 /mtree_staged.parquet
 /probe-system-volume
+/verify-head
 .DS_Store
