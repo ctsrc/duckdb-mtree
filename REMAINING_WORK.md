@@ -75,7 +75,6 @@ final code on the Mac, a few small decisions, and release housekeeping.
 - Confirm CI (build, test, clippy `-Dwarnings`, fmt) is green on GitHub. It runs
   the DuckDB tests on Linux, so the old worry that they cannot be built in a
   sandbox no longer matters.
-- Publish 0.4.0 if it is not already on crates.io (not checked).
 - Shrink the repository, see below.
 
 ## Won't do
