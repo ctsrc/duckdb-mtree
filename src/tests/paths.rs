@@ -171,3 +171,145 @@ fn keywords_are_written_in_the_order_of_a_real_report() {
         assert_eq!(rendered, text, "{name}");
     }
 }
+
+// ---- The path stack with unusual input -----------------------------------
+//
+// The stack is corrected from the `# ./a/b` comments mtree writes. These tests
+// pin what happens when they are missing, odd, or when the report stops early.
+// None of the texts below is a real report; the entries are only as long as the
+// parser needs.
+
+#[test]
+fn without_path_comments_the_paths_come_from_the_dotdot_lines() {
+    let text = "\
+.               type=dir
+a               type=dir
+f               type=file
+..
+b               type=dir
+..
+..
+";
+    let parsed = parse(text).unwrap();
+    assert_eq!(paths(&parsed), [".", "./a", "./a/f", "./b"]);
+}
+
+#[test]
+fn without_path_comments_an_unclosed_directory_puts_later_entries_one_level_too_deep() {
+    // A limit, not a goal: `loop` is printed without a `..`, as mtree does for a
+    // loop, and with no comment there is nothing to show that. Reports made by
+    // mtree on macOS always have the comments.
+    let text = "\
+.               type=dir
+a               type=dir
+loop            type=dir
+..
+b               type=dir
+..
+..
+..
+";
+    let parsed = parse(text).unwrap();
+    assert_eq!(paths(&parsed), [".", "./a", "./a/loop", "./a/b"]);
+}
+
+#[test]
+fn a_comment_before_dotdot_drops_the_directories_mtree_did_not_close() {
+    // The comment before `..` names the directory being closed, here `a`. `loop`
+    // is open on top of it, so it is dropped, and `g`, a file, which has no
+    // comment of its own to correct it, belongs to `.`. A hand-written comment
+    // that names a shallower directory than the one being closed is the same
+    // thing to the parser, so it is trusted in the same way.
+    let text = "\
+# .
+.               type=dir
+# ./a
+a               type=dir
+# ./a/loop
+loop            type=dir
+# ./a
+..
+g               type=file
+# ./b
+b               type=dir
+# ./b
+..
+# .
+..
+";
+    let parsed = parse(text).unwrap();
+    assert_eq!(paths(&parsed), [".", "./a", "./a/loop", "./g", "./b"]);
+}
+
+#[test]
+fn a_comment_only_applies_to_the_entry_right_after_it() {
+    // `# ./a/q` would put the directory `q` under `a`, but a file comes first and
+    // uses it up, so `q` goes where the stack says, under `b`.
+    let text = "\
+.               type=dir
+a               type=dir
+b               type=dir
+# ./a/q
+f               type=file
+q               type=dir
+..
+..
+..
+..
+";
+    let parsed = parse(text).unwrap();
+    assert_eq!(paths(&parsed), [".", "./a", "./a/b", "./a/b/f", "./a/b/q"]);
+}
+
+#[test]
+fn a_directory_name_with_a_trailing_space_is_kept_but_its_comment_cannot_correct_anything() {
+    // mtree writes the name as `a\040`. The comment line is trimmed, so its `a`
+    // no longer matches the name and the comment is ignored. With every
+    // directory closed that changes nothing.
+    let text = "\
+# .
+.               type=dir
+# ./a\x20
+a\\040            type=dir
+f               type=file
+..
+b               type=dir
+..
+..
+";
+    let parsed = parse(text).unwrap();
+    assert_eq!(paths(&parsed), [".", "./a ", "./a /f", "./b"]);
+}
+
+#[test]
+fn a_report_that_stops_early_still_parses() {
+    // mtree stops at the first file it may not read (for example `SystemKey`) and
+    // leaves every open directory open. Such a report is what `check` looks at,
+    // so open directories at the end of the file must not be an error.
+    let text = "\
+# .
+.               type=dir
+# ./a
+a               type=dir
+f               type=file
+";
+    let parsed = parse(text).unwrap();
+    assert_eq!(paths(&parsed), [".", "./a", "./a/f"]);
+}
+
+#[test]
+fn a_report_cut_in_the_middle_of_an_entry_is_refused() {
+    let err = format!("{:#}", parse(".               type=dir \\\n").unwrap_err());
+    assert!(err.contains("continuation at end of file"), "{err}");
+}
+
+#[test]
+fn dotdot_with_no_open_directory_is_refused() {
+    let err = format!("{:#}", parse("..\n").unwrap_err());
+    assert!(err.contains("empty directory stack"), "{err}");
+    let err = format!(
+        "{:#}",
+        parse(".               type=dir\n.. x\n").unwrap_err()
+    );
+    assert!(err.contains("junk after"), "{err}");
+}

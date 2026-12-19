@@ -239,8 +239,15 @@ identical text. `data_main_segment.txt` and `data_segment_root.txt` are whole
 real reports made by `mtree-segments`. `loop_and_links.txt` is an excerpt with
 symlinks and a directory mtree printed without a closing `..`. The
 `mtree-segments` tests need no database and no real firmlinks: directories stand
-in for firmlinks and a shell script for mtree. Status of what has and has not
-been run on a Mac: `REMAINING_WORK.md`.
+in for firmlinks and a shell script for mtree. The path-stack tests in
+`src/tests/paths.rs` cover reports without comments, odd comments and reports that
+stop early.
+
+`scripts/verify-head.sh` runs the tests and then the checks that need real
+reports on a Mac: `import.sh` and `export` of every segment database compared with
+its report, and import, `check` and export of one big report with time and peak
+memory. Settings are in the comment at the top of the script. Status of what has
+and has not been run on a Mac: `REMAINING_WORK.md`.
 
 ## License
 
