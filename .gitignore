@@ -1,4 +1,5 @@
 /target
 /bisect_work
 /mtree_staged.parquet
+/probe-system-volume
 .DS_Store
