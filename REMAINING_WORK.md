@@ -78,33 +78,6 @@ final code on the Mac, a few small decisions, and release housekeeping.
 - Publish 0.4.0 if it is not already on crates.io (not checked).
 - Shrink the repository, see below.
 
-## Repository size
-
-The bare repository is 131 MB, but everything reachable from a branch or tag is
-181 KiB packed (a `file://` clone is 368 KB). The excess is three **unreachable,
-never committed** loose objects:
-
-| Object | Raw size | Content |
-|---|---|---|
-| `25f8114…` | 238 MB | an mtree report with `tree: /` (4.0 M lines, user and host name in the header) |
-| `5bef13d…` | 82 MB | a DuckDB database file (v1.5.6) |
-| `1db7428…` | 45 MB | a Parquet file, probably the default `mtree_staged.parquet` |
-
-They are not referenced by any commit, tag or reflog, and the repository was
-never packed, so nothing has ever pruned them. Most likely they came from
-`git add -f` or `git stash -a` run over the gitignored output files
-(`mtree_out/`, `mtree_duckdb/`, `/mtree_staged.parquet`); the history alone does
-not show which. They are not sent by `git push` or a `file://` clone, but a
-local-path clone and a tarball of the repository both carry them. To remove them
-(this also drops two old pre-rebase commits that nothing points to):
-
-```sh
-git -C duckdb-mtree.git gc --prune=now
-```
-
-The report blob is a full file listing of a macOS volume, so do not share the
-repository in its current state. Avoid `git add -f` and `git stash -a` here.
-
 ## Won't do
 - Find out what mtree does with `..` after a firmlink (`fs_usage`, `dtruss`) and
   file an Apple bug. Interesting, but not needed: the workaround is verified.
