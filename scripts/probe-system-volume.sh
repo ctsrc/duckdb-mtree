@@ -24,9 +24,10 @@
 #   5. the top-level names of the report against `ls -A /`;
 #   6. what `duckdb-mtree check` says about the report.
 #
-# Run it from the repository root, as an ordinary user: it asks for sudo where
-# mtree needs it. Making the report takes as long as it does for the README
-# (a good part of an hour is possible); REPORT=path skips that.
+# Run it from the repository root, as an ordinary user: it asks for the sudo
+# password once, at the start, and keeps sudo unlocked until it ends. Making the
+# report takes as long as it does for the README (a good part of an hour is
+# possible); REPORT=path skips that.
 #
 #     cargo build --release
 #     scripts/probe-system-volume.sh
@@ -70,7 +71,24 @@ command -v duckdb >/dev/null 2>&1 || die "the duckdb command is needed for the c
 [ -f "$here/system-volume-checks.sql" ] || die "$here/system-volume-checks.sql is missing"
 
 mkdir -p "$OUT" || die "cannot make $OUT"
-[ -z "$SUDO" ] || "$SUDO" -v || die "sudo is needed"
+if [ -n "$SUDO" ]; then
+    # Ask for the password once, here. sudo forgets it after a few minutes
+    # (5 by default), and this script runs for much longer than that, so keep the
+    # timestamp fresh from a background job until the script ends. `-n` makes the
+    # job fail rather than prompt, so it can never ask for the password itself.
+    "$SUDO" -v || die "sudo is needed"
+    (
+        while "$SUDO" -n -v 2>/dev/null; do
+            sleep 50
+            kill -0 "$$" 2>/dev/null || exit 0   # the script has gone: stop
+        done
+    ) &
+    sudo_keepalive=$!
+    trap 'kill "$sudo_keepalive" 2>/dev/null' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+fi
 
 fails=0
 result() { # result <label> <ok|FAIL|note> <detail>
