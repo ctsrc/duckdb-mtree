@@ -1,6 +1,6 @@
 [package]
 name = "duckdb-mtree"
-description = "Load an mtree(8) report losslessly into a DuckDB database"
+description = "Import and export mtree(8) file system reports losslessly to/from DuckDB databases."
 license = "ISC"
 repository = "https://github.com/ctsrc/duckdb-mtree"
 readme = "README.md"
