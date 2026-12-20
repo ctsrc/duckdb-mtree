@@ -7,14 +7,18 @@ Load an mtree(8) report losslessly into a DuckDB database, and write it back out
 Developed and tested on macOS Catalina 10.15.8 with Apple's `mtree`. Other macOS
 versions and other mtree implementations have not been tried.
 
+End user? Read the [User's Guide](#users-guide).
+
+## Project at a glance
+
+### Binaries
+
 | Program | Purpose |
 |---|---|
 | `duckdb-mtree` | `import` a report into DuckDB, `export` it back, `check` a report for firmlink damage |
 | `mtree-segments` | make a **correct** report of the macOS data volume |
 | `mtree-exclude-disallowed-files` | find paths mtree cannot read and add them to an exclude file |
 | `mtree-bisect` | find which paths make mtree fail (diagnostic) |
-
-End user? Read the [User's Guide](#users-guide).
 
 ## Testing on a freshly installed macOS Catalina
 
