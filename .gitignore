@@ -1,6 +1,12 @@
 /target
+/my_excl_Data.txt
+/my_excl_scan.txt
+/probe-output.txt
+/segments-output.txt
+/verify-head-output.txt
 /bisect_work
-/mtree_staged.parquet
 /probe-system-volume
+/segments_work
 /verify-head
+/mtree_staged.parquet
 .DS_Store

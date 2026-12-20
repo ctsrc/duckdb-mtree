@@ -80,16 +80,7 @@ errors. Run everything from the repository root, as an ordinary user, and use
    git clone https://github.com/ctsrc/duckdb-mtree.git && cd duckdb-mtree && git log -1 --oneline
    ```
 
-6. **Keep generated files out of git.** `.gitignore` covers
-   `probe-system-volume` but not `segments_work`, `verify-head` or the
-   exclude-file copies, which together hold hundreds of MB of reports and
-   databases. Add them before you start:
-
-   ```zsh
-   printf '/segments_work\n/verify-head\n/my_excl_*.txt\n' >> .gitignore
-   ```
-
-7. **A variable used below**: the keywords every report needs.
+6. **A variable used below**: the keywords every report needs.
 
    ```zsh
    KW=cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,ptime,inode,xattrsdigest,acldigest,type
