@@ -454,4 +454,6 @@ collision" warning. That is why it gets its own target directory.
 
 ## License
 
-ISC.
+CC0 1.0 Universal.
+
+<https://creativecommons.org/publicdomain/zero/1.0/>
