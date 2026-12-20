@@ -5,9 +5,8 @@
 Import and export mtree(8) file system reports
 losslessly to/from DuckDB databases.
 
-Developed and tested on macOS Catalina 10.15.8,
-with most of the implementation work
-done by Claude and other LLMs.
+Developed and tested on macOS Catalina 10.15.8, with
+all implementation work done by Claude and other LLMs.
 
 End user? Read the [User's Guide](#users-guide).
 
