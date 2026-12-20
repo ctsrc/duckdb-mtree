@@ -68,10 +68,6 @@ the segment databases. The value is small now: a test runs `import.sh`, and the
 real `export` is verified on a real report.
 
 ### 3. Release housekeeping
-- Bump the version. `Cargo.toml` now has `readme`, `keywords`, `categories` and
-  an `exclude` for `.github` and this file; `cargo package` gives 61 files,
-  86 KiB compressed.
-- Confirm CI (build, test, clippy `-Dwarnings`, fmt) is green on GitHub.
 - `.cargo/config.toml` sets `CXXFLAGS=-std=c++17`. Cargo reads it only when it
   builds inside the repository, not for `cargo install duckdb-mtree`. If that
   install fails on the Mac without it, document
