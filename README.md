@@ -2,9 +2,12 @@
 
 [![Crates.io](https://img.shields.io/crates/v/duckdb-mtree.svg)](https://crates.io/crates/duckdb-mtree)
 
-Load an mtree(8) report losslessly into a DuckDB database, and write it back out.
+Import and export mtree(8) file system reports
+losslessly to/from DuckDB databases.
 
-Developed and tested on macOS Catalina 10.15.8.
+Developed and tested on macOS Catalina 10.15.8,
+with most of the implementation work
+done by Claude and other LLMs.
 
 End user? Read the [User's Guide](#users-guide).
 
