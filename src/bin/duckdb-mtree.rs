@@ -1,3 +1,174 @@
+//! `duckdb-mtree` loads an mtree(8) report losslessly into a DuckDB database,
+//! writes it back out as an mtree report, and checks a report of the macOS data
+//! volume for damage caused by firmlinks.
+//!
+//! ```text
+//! duckdb-mtree import <report.mtree|-> <out.duckdb> [parquet-stage-path]
+//! duckdb-mtree export <in.duckdb> [out.mtree|-]
+//! duckdb-mtree check [--firmlinks <file>] [--assume-data] <report.mtree|->
+//! ```
+//!
+//! `import` may be left out: `duckdb-mtree <report> <out.duckdb>` works too. A `-`
+//! means stdin for the report and stdout for the exported text, which is also where
+//! `export` writes when no output file is given.
+//!
+//! # `import`
+//!
+//! The report is parsed, staged through a Parquet file and loaded into two tables.
+//! The Parquet file is `mtree_staged.parquet` in the current directory unless you
+//! name another. When it is done the program prints
+//! `loaded N entries, M non-entry lines`.
+//!
+//! An import never touches a database that already has the table `mtree_entries`;
+//! it stops with `Table with name "mtree_entries" already exists!`. Delete the file
+//! or pick a new name.
+//!
+//! ## The tables
+//!
+//! - `mtree_entries` has one row per entry line, with the columns `source_line`,
+//!   `path`, `entry_type`, `uid`, `gid`, `gname`, `mode`, `nlink`, `size`, `flags`,
+//!   `inode`, `cksum`, `mtime_ns`, `btime_ns`, `atime_ns`, `ctime_ns`, `ptime_ns`,
+//!   `md5digest`, `sha1digest`, `ripemd160digest`, `xattrsdigest`, `acldigest` (the
+//!   digests are `BLOB`) and `link`, the decoded target of a symbolic link.
+//! - `mtree_lines` holds everything else (the header, comments, blank lines, `/set`
+//!   and `/unset`) verbatim, with `source_line` and `kind`.
+//!
+//! ## Keywords
+//!
+//! Every keyword in a report needs a column in `mtree_entries`. A keyword without
+//! one (for example `sha256digest`) makes the import fail, naming the line and the
+//! keyword, so that nothing is dropped without notice.
+//!
+//! A name that decodes to something that is not valid UTF-8 also makes the import
+//! fail. APFS file names are UTF-8, so this should not happen on macOS.
+//!
+//! ## Paths
+//!
+//! The column `path` holds the path of each entry from the root of the report, for
+//! example `./System/Volumes/Data`.
+//!
+//! The path is built from the directories opened so far, and each `..` closes one.
+//! mtree does not always close a directory it has opened: it prints a directory it
+//! recognises as a loop without a `..`. In a report of the macOS data volume that
+//! happens at `System/Volumes/Data`, which is the volume's own root. mtree also
+//! writes the real path of each directory in a `# ./a/b` comment, before the
+//! directory and again before its `..`. When such a comment names a directory that
+//! is open, with more open on top of it, what is on top is dropped. A comment that
+//! does not fit is ignored.
+//!
+//! Without that, every entry after the loop would get a path one level too deep,
+//! for example `./System/Users` for `./Users`. The export takes the names off the
+//! paths in the same way, so the text it writes is the same either way. A report
+//! that stops early, with directories still open at the end, imports without
+//! error.
+//!
+//! Each `..` line is stored as a row with no `path`, which is needed to export the
+//! report again. `import` counts these rows in "loaded N entries". Use
+//! `WHERE path IS NOT NULL` when you count real entries.
+//!
+//! A database made before the `link` column existed cannot be exported; import the
+//! report again.
+//!
+//! # `export`
+//!
+//! The database does not store the text of entry lines, so they are regenerated:
+//! keywords that match the `/set` defaults in effect are left out, names are
+//! vis(3)-encoded, and lines are padded and wrapped the way mtree does it. The
+//! keywords come in the order mtree writes them: `type`, `uid`, `gname`, `gid`,
+//! `mode`, `nlink`, `size`, `time`, `cksum` or `link`, `md5digest`, `sha1digest`,
+//! `ripemd160digest`, `flags`, `btime`, `atime`, `ctime`, `ptime`, `xattrsdigest`,
+//! `inode` and `acldigest`. This is the order found in 228,665 entries of a macOS
+//! Catalina data volume, where no two keywords came in both orders. (It is not the
+//! order of the `/set` line, which has `flags`, `xattrsdigest` and `acldigest`
+//! right after `nlink`.) Comments, blank lines, `/set` and `/unset` lines are
+//! stored verbatim.
+//!
+//! For reports written by macOS mtree with the options in the README, the exported
+//! text is byte-for-byte identical to the original; `cargo test` checks this for
+//! the sample reports. A report from another mtree implementation, or one edited by
+//! hand, exports as equivalent text that may be laid out differently.
+//!
+//! # `check`
+//!
+//! On macOS Catalina and later, directories such as `/Applications` and `/Users`
+//! are firmlinks on the data volume. Stepping out of one with `..` leads to `/`,
+//! not back to where it was entered, so an mtree walk that crosses one looks later
+//! names up in the wrong directory, silently. `check` looks at a report for the
+//! signs of that.
+//!
+//! ```zsh
+//! duckdb-mtree check mtree_out/macintosh_hd_data.txt
+//! duckdb-mtree export db.duckdb | duckdb-mtree check -      # check a database
+//! ```
+//!
+//! `check` only reads the structure of the report, so it also reads reports that
+//! `import` would refuse. Keywords for which the database has no column are
+//! ignored. It reads the whole report into memory.
+//!
+//! ## What is examined
+//!
+//! - A report of the **data volume**, whose header says `tree: /System/Volumes/Data`
+//!   (use `--assume-data` for a report without such a header). The list of
+//!   firmlinks is read from `/usr/share/firmlinks`; for a report made on another
+//!   machine, copy that file from it and name it with `--firmlinks <file>`. The
+//!   program lists
+//!   - the firmlink directories that appear in the report;
+//!   - the first entry that follows one of them, since every entry from there on
+//!     was looked up after mtree had left a firmlink;
+//!   - entries found where the data volume holds nothing but firmlinks. The
+//!     directories that lead to a firmlink, such as `usr` for `usr/local`, have no
+//!     other contents on the data volume, so anything else found there most likely
+//!     came from the system volume. A stray file placed there by hand would be
+//!     listed too. The total of these entries and everything below them is given
+//!     as a share of the report.
+//! - A report of the **system volume**, with `tree: /`, is examined for one thing:
+//!   whether mtree walked into `/System/Volumes/Data`. If there are entries below
+//!   it the report is wrong; if not, it is `OK`. (On macOS 10.15.8 `-x` does not
+//!   keep mtree out of the data volume, because `/` and the data volume have the
+//!   same device number.)
+//! - Any other report is not checked.
+//!
+//! ## Example (illustrative)
+//!
+//! ```text
+//! tree:     /System/Volumes/Data
+//! entries:  11
+//!
+//! firmlink directories in the report: 3
+//!   Applications  (line 16)
+//!   Library  (line 22)
+//!   usr/local  (line 29)
+//!
+//! mtree left the firmlink Applications and went on at line 22.
+//! The 7 entries from there on were looked up after that, and may have
+//! been resolved in the wrong directory.
+//!
+//! entries where the data volume has nothing but firmlinks: 1
+//!   usr/standalone  (line 33, 2 entries below)
+//!   together with what is below them: 3 of 11 entries (27.2%)
+//!
+//! WRONG: the report contains entries that should not exist on the data volume.
+//! They most likely come from the system volume.
+//! ```
+//!
+//! ## Verdicts and exit status
+//!
+//! | Verdict | Meaning | Exit status |
+//! |---|---|---|
+//! | `OK` | no firmlink directory is followed by other entries in the report | 0 |
+//! | `POSSIBLY AFFECTED` | the walk went through firmlinks; nothing shows that an entry is wrong, but that cannot be ruled out | 3 |
+//! | `WRONG` | the report contains entries that should not be on the volume | 3 |
+//! | `Not checked` | the report is of neither volume | 4 |
+//!
+//! Any other failure exits with status 1. `OK` is no proof that the report is
+//! right: the check only recognises the signs described above, and the firmlink
+//! list is the one of the machine it was read from.
+//!
+//! # See also
+//!
+//! `mtree-segments` makes a correct report of the data volume, so that `check` has
+//! nothing to find.
+
 use anyhow::{Context, Result, bail};
 use duckdb_mtree::firmlinks::{self, Verdict};
 use duckdb_mtree::{export, load, parse};

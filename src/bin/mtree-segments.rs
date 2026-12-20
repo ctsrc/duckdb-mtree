@@ -1,21 +1,215 @@
-//! mtree-segments
+//! `mtree-segments` makes a correct mtree report of a volume that has firmlinks,
+//! such as the macOS data volume, by never letting mtree walk one.
 //!
-//! Makes a correct mtree report of a volume that has firmlinks (the macOS data
-//! volume), by never letting mtree walk one:
+//! # The problem
 //!
-//! 1. Scan: find the firmlinks. The volume's root is the `main` segment; every
-//!    firmlink is a segment of its own, and so is every firmlink inside one.
-//!    Like `mtree-exclude-disallowed-files`, the scan reads one byte of every
-//!    file and adds what it cannot read to that segment's exclude file.
-//! 2. Run: mtree over `main` with the firmlinks excluded, then one mtree per
-//!    firmlink with `-p <volume>/<firmlink>`.
-//! 3. Verify: each report must start in the directory it should, and the
-//!    report of the main segment is run through the firmlink check.
-//! 4. Write `combine.sql` (a view over the segments, for the duckdb shell) and
-//!    `import.sh`.
+//! On macOS Catalina and later, many directories of the data volume are
+//! *firmlinks*: the system shows each of them in two places at once, for example
+//! `/Applications` and `/System/Volumes/Data/Applications`. The list is in
+//! `/usr/share/firmlinks`. Stepping out of a firmlink with `..` does not lead back
+//! to the directory it was entered from; for `/System/Volumes/Data/Applications` it
+//! leads to `/`. mtree walks a tree using relative names, and appears to step back
+//! out of each directory with `..`. After it has left a firmlink, the names it
+//! visits next are looked up in the wrong directory. With `-x` in use, this was
+//! seen on macOS Catalina 10.15.8:
 //!
-//! Everything is kept in the work directory. Run it again with the same
-//! arguments to carry on after an interruption or a failed segment.
+//! - A name that exists only on the data volume fails to resolve. With
+//!   `/System/Volumes/Data/sw`, mtree stopped with
+//!   `mtree: sw: No such file or directory`, although `sw` is there. The failure
+//!   happened whenever mtree had walked `Applications` before `sw`.
+//! - A name that exists in both places silently describes the wrong one. A report
+//!   of `/System/Volumes/Data` contained `./usr/standalone/i386/SecureBoot.bundle`,
+//!   which is on the read-only system volume; the data volume's `usr` holds only
+//!   `libexec`, `local` and `share`. In that report 473,941 of 710,800 entries were
+//!   under `System`, which on the data volume holds only `Library`.
+//!
+//! So a report of `/System/Volumes/Data` made with a plain `mtree -p` is not to be
+//! trusted, whether or not mtree reported an error.
+//! `duckdb-mtree check` recognises such a report.
+//!
+//! # What it does
+//!
+//! Inside a tree that starts at a firmlink, `..` never leaves the firmlink, so
+//! mtree is not thrown off. The volume is therefore split into *segments*:
+//!
+//! - `main`: the root of the volume, with every firmlink excluded;
+//! - one segment for every firmlink, walked with `-p <volume>/<firmlink>`;
+//! - a firmlink inside a firmlink is excluded from the one it is in, and is a
+//!   segment in its turn.
+//!
+//! The firmlinks are found with a test that does not rely on the list: a directory
+//! is a firmlink if `..` from it does not lead to the directory that contains it.
+//! The result is compared with `/usr/share/firmlinks` and the differences are
+//! printed. The steps are:
+//!
+//! 1. **Scan.** Every segment is walked like `mtree-exclude-disallowed-files`
+//!    does: one byte of every regular file is read, no file-system boundary is
+//!    crossed, and every path that cannot be read goes into the segment's own
+//!    exclude file. A firmlink is noted and not entered. Your exclude file is only
+//!    read; its patterns are translated for each segment (see below).
+//! 2. **Run.** mtree is run over the main segment, then over every firmlink, with
+//!    the command you give. Standard output becomes the segment's report.
+//! 3. **Verify.** The first entry of each report is the directory mtree started in,
+//!    `.`. Its inode must be the inode that `stat` shows for the firmlink; if not,
+//!    mtree did not start where it was told to. The report of the main segment is
+//!    also run through `duckdb-mtree check`, and has to be `OK`.
+//! 4. **Combine.** `import.sh` and `combine.sql` are written, see below.
+//!
+//! # Usage
+//!
+//! ```text
+//! mtree-segments -p <root> -X <exclude-file> -w <workdir> [--plan-only] -- <command...>
+//! ```
+//!
+//! Build first, then run the program with the same privileges as mtree. Do not put
+//! `sudo` in the command after `--`, and do not put `-p` or `-X` there either; they
+//! are added for every segment.
+//!
+//! ```zsh
+//! cp mtree_excl_macOS_Catalina_Macintosh_HD_Data.txt my_excl_Data.txt
+//! sudo target/release/mtree-segments \
+//!   -p /System/Volumes/Data/ \
+//!   -X my_excl_Data.txt \
+//!   -w segments_work \
+//!   -- mtree -c -x -K cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,ptime,inode,xattrsdigest,acldigest,type
+//! ```
+//!
+//! - `-p root` is the volume.
+//! - `-X file` is your exclude file, for example a copy of the sample one. It is
+//!   never modified.
+//! - `-w dir` is the work directory, which holds everything and lets the program
+//!   resume.
+//! - `--plan-only` stops after the scan and shows the segments.
+//! - Ask mtree for `inode`, or the reports cannot be verified.
+//! - A run counts as failed if mtree exits with an error or writes anything to
+//!   stderr.
+//!
+//! Progress goes to stderr. From a run over a Catalina data volume (long names
+//! shortened with `...`):
+//!
+//! ```text
+//! the firmlinks found match /usr/share/firmlinks
+//!
+//! 18 segments:
+//!   main                      .   (leaves out ./Applications, ./Library, ./Users, ...)
+//!   seg-Applications          ./Applications
+//!   seg-Library               ./Library
+//!   seg-System%2FLibrary%2FAssets  ./System/Library/Assets
+//!   ...
+//!   seg-usr%2Flocal           ./usr/local
+//!   seg-usr%2Fshare%2Fsnmp    ./usr/share/snmp
+//!
+//! [0:00:15] 2/18 seg-Applications: done in 0:00:15
+//! [0:37:01] 11/18 seg-Users: done in 0:29:42
+//! ...
+//! verifying:
+//!   main                      ok (root inode 1152921500311879682)
+//!   seg-Applications          ok (root inode 91788)
+//!   ...
+//! main report: OK, no firmlink in it (14 entries)
+//! ```
+//!
+//! The scan of that volume took 20 minutes, which is the time of a read of every
+//! file, and mtree 39 minutes, most of it in `Users`.
+//!
+//! # Exit status
+//!
+//! 0 when everything is done, 1 on an error or when a segment failed, 2 for bad
+//! arguments, and 3 when a report did not verify.
+//!
+//! # Resuming
+//!
+//! Everything is kept in the work directory, and every step is skipped when it has
+//! been done. Run the same command again after an interruption, or after a segment
+//! failed: scans that finished are not repeated, and reports that exist are kept. A
+//! segment whose run failed has no `report.mtree`, only the mtree errors in its
+//! `stderr.txt`. To redo a segment, delete its `report.mtree`; to scan it again as
+//! well, delete its `scan.done`. A work directory belongs to one `-p`; the program
+//! refuses to use it for another. Finished steps are never checked for staleness:
+//! if the volume or the exclude file changed, use a new work directory.
+//!
+//! The segment `main` is the root. A firmlink `usr/local` is in `seg-usr%2Flocal`:
+//! everything but letters, digits and `._-` in the path is written `%XX`.
+//!
+//! | File in `<work>/segments/<name>/` | Contents |
+//! | --- | --- |
+//! | `exclude.txt` | your patterns as they apply to the segment, plus the paths the scan found unreadable |
+//! | `children.txt` | the firmlinks directly inside the segment |
+//! | `scan-report.txt` | every error the scan met, including `ENOENT` ones |
+//! | `scan.done` | marker that the scan finished, with what it counted |
+//! | `run-exclude.txt` | `exclude.txt` plus the firmlinks inside; what mtree is given |
+//! | `report.mtree` | the finished report |
+//! | `stderr.txt` | what mtree wrote to stderr |
+//!
+//! # Your exclude file in a segment
+//!
+//! mtree matches a pattern that contains a `/` against the path relative to the
+//! directory it starts in, and any other pattern against the name alone. A segment
+//! starts somewhere else, so the program rewrites the patterns for it:
+//!
+//! - a pattern without `/`, such as `.DS_Store`, is used unchanged;
+//! - a pattern with `/` is used in the segment it points into, relative to that
+//!   segment: in `seg-private`, `./private/var/db/SystemKey` becomes
+//!   `./var/db/SystemKey`. Wildcards in the first components work, one component at
+//!   a time;
+//! - other patterns are left out of the segment.
+//!
+//! A firmlink that your exclude file excludes is not a segment: it is not walked.
+//!
+//! # Putting the segments together
+//!
+//! Two files are written to the work directory, last, after every segment has been
+//! run.
+//!
+//! `import.sh` imports each report into its own database with `duckdb-mtree`; an
+//! existing database of the same name is replaced. Run it as the user who will use
+//! the databases: if you ran `mtree-segments` with `sudo`, the work directory is
+//! owned by root, so give it back first with
+//! `sudo chown -R "$(id -u):$(id -g)" segments_work`.
+//!
+//! ```zsh
+//! sh segments_work/import.sh
+//! ```
+//!
+//! A segment's database holds paths relative to the segment: its own root is `.`,
+//! which is the firmlink itself, with mode, times and inode as the segment's mtree
+//! saw them. It can be exported on its own with `duckdb-mtree export`.
+//!
+//! `combine.sql` attaches the databases, read-only, and defines the view
+//! `mtree_all` over all of them, with the column `segment` and the path of the whole
+//! volume in `path` (the segment's root `.` becomes, for example,
+//! `./Applications`):
+//!
+//! ```zsh
+//! duckdb -init segments_work/combine.sql
+//! ```
+//!
+//! ```sql
+//! SELECT segment, count(*) FROM mtree_all GROUP BY segment ORDER BY 2 DESC;
+//! ```
+//!
+//! The view has the entries only. A segment's database also has rows without a
+//! path, one for every `..` line that closes a directory, which are there so that
+//! the report can be exported again; `duckdb-mtree` counts them in "loaded N
+//! entries". They are left out of the view, so `count(*)` over it is smaller than
+//! the sum of those numbers by the number of directories.
+//!
+//! `source_line` is the line in the segment's own report, so it is only unique
+//! together with `segment`. The view exists only in the session that read the file,
+//! because a stored view could not find the attached databases again.
+//!
+//! # Limits
+//!
+//! - The scan reads a byte of every file, so a full run costs the time of that read
+//!   plus the mtree runs. It runs once; a finished scan is not repeated.
+//! - A directory that cannot be tested for `..` counts as an ordinary directory (the
+//!   scan's summary says how many). If that hides a firmlink, mtree meets it inside
+//!   a segment.
+//! - Segments run one after another.
+//! - A firmlink whose path is not valid UTF-8 makes `combine.sql` fail; such a path
+//!   does not occur in the real list.
+//! - Reading a byte of a file that is stored only in iCloud may make macOS download
+//!   it first.
 
 use anyhow::Result;
 use duckdb_mtree::disallowed::lossy;

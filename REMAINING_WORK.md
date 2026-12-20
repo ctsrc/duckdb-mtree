@@ -95,8 +95,8 @@ real `export` is verified on a real report.
   pinned by tests in `src/tests/paths.rs`. Reports from other mtree
   implementations were not available to test.
 - **`mtree-bisect`:** its purpose (the name that cannot be found after a firmlink)
-  is solved by `mtree-segments`. Peeling is documented in the README. No more
-  features.
+  is solved by `mtree-segments`. Peeling is documented in the rustdoc of
+  `mtree-bisect`. No more features.
 
 ## Won't do
 - Find out what mtree does with `..` after a firmlink (`fs_usage`, `dtruss`) and

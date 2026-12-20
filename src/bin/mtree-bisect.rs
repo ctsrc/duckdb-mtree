@@ -1,23 +1,174 @@
-//! mtree-bisect
+//! `mtree-bisect` finds which part of a tree makes `mtree` fail, by running the real
+//! `mtree` over smaller and smaller subsets of the tree.
 //!
-//! Finds which part of a tree makes `mtree` fail, by running the real `mtree`
-//! over smaller and smaller subsets of the tree.
+//! ```text
+//! mtree-bisect -p <root> -X <exclude-file> -w <workdir> [-k <entry>]... [-m <text>] -- <command...>
+//! ```
 //!
-//! 1. Scan: read one byte from every regular file under the root (never crossing
-//!    file systems). Every path that fails, except for ENOENT, goes into a
-//!    working copy of your exclude file, so protected paths such as `SystemKey`
-//!    cannot derail any later round. Your own exclude file is never modified.
-//! 2. Baseline: run mtree with nothing excluded (beyond the exclude file); it
-//!    must fail.
-//! 3. Reduce: delta-debug (ddmin) the top-level entries down to a minimal set
-//!    that still fails together with the entries given with -k.
-//! 4. Refine: for each remaining directory, repeat the reduction on its
-//!    children, and so on down, until only files (or directories that fail
-//!    even when empty) are left.
+//! # When to use it
 //!
-//! Every round's result is stored in <workdir>/results.tsv. The search is
-//! deterministic, so re-running with the same arguments replays finished rounds
-//! from that file and carries on where it stopped.
+//! Some mtree failures are not caused by an unreadable path, so
+//! `mtree-exclude-disallowed-files` cannot fix them. For example, mtree may stop with
+//!
+//! ```text
+//! mtree: sw: No such file or directory
+//! ```
+//!
+//! although `sw` exists, can be listed, and walks fine when mtree is pointed at it
+//! alone. The error appears only when some *other* part of the tree is walked as
+//! well. Something in that other part changes how mtree treats `sw`, and you do not
+//! know what. Finding it by hand means excluding half of the top-level directories,
+//! running mtree, and repeating, and every full run can take an hour. This program
+//! does that search for you.
+//!
+//! It was built to track down exactly that failure, which turned out to come from
+//! firmlinks and which `mtree-segments` now avoids. If a result is a firmlink, or
+//! lies inside one, it is marked as such: the failure then comes from how mtree
+//! behaves after leaving a firmlink, not from the contents of the path.
+//!
+//! # What it does
+//!
+//! 1. **Scan.** It reads one byte from every regular file under `-p`, never
+//!    crossing file systems, just like `mtree-exclude-disallowed-files`. Every path
+//!    that fails, except for `ENOENT`, is added to a *working copy* of your exclude
+//!    file in the work directory, so that protected paths such as `SystemKey`
+//!    cannot cause failures in later rounds. Your own exclude file is never
+//!    modified. `ENOENT` errors are only reported, in `scan-report.txt`. It writes
+//!    the firmlinks it found there too, and warns at the start if top-level entries
+//!    are firmlinks.
+//! 2. **Baseline.** It runs your mtree command with nothing excluded (beyond the
+//!    exclude file). This run must fail, otherwise there is nothing to bisect.
+//! 3. **Reduce.** It narrows the top-level entries down to a minimal set that still
+//!    fails, together with the entries you give with `-k`. It uses delta debugging
+//!    (ddmin), so it also finds failures that need several entries *together*.
+//! 4. **Refine.** It repeats the reduction inside each remaining directory, and so
+//!    on downwards, until only files remain (or directories that fail even when
+//!    empty).
+//!
+//! # Usage
+//!
+//! Run the program with the same privileges as mtree. Give it the mtree command line
+//! you normally use after `--`, but without `-p` and `-X`, which are added for every
+//! round. Run `sudo` on `mtree-bisect` itself, and do not put `sudo` in the command.
+//!
+//! ```zsh
+//! sudo target/release/mtree-bisect \
+//!   -p /System/Volumes/Data/ \
+//!   -X my_excl_Macintosh_HD_Data.txt \
+//!   -w bisect_work \
+//!   -k ./sw \
+//!   -- mtree -c -x -K cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,ptime,inode,xattrsdigest,acldigest,type
+//! ```
+//!
+//! - `-p root` is the tree to walk.
+//! - `-X file` is your existing exclude file, for example the extended copy made with
+//!   `mtree-exclude-disallowed-files`. It is never modified.
+//! - `-w dir` is the work directory, created if needed. It holds all state.
+//! - `-k entry` is a top-level entry that stays in every round, here the directory
+//!   that mtree complained about. It may be given several times, and may be written
+//!   `sw` or `./sw`. Only top-level entries are accepted; the entry must exist under
+//!   `-p` and must not be excluded by your exclude file.
+//! - `-m text` (optional) counts a round as failing only if its stderr contains
+//!   `text`. Use it if different failures can occur and you only care about one.
+//! - Everything after `--` is the mtree command. Its standard output is discarded.
+//!
+//! Use the same keywords as in the run that fails. If the failure does not depend on
+//! the checksums, a cheaper set of keywords makes every round much faster.
+//!
+//! A round counts as failing if the command exits with a non-zero status or writes
+//! anything at all to stderr. If a failing round prints a different first error line
+//! than the baseline run did, a `NOTE` is printed: you may be chasing a second,
+//! unrelated problem.
+//!
+//! Progress goes to stderr, with the time since the start in brackets (paths
+//! illustrative):
+//!
+//! ```text
+//! [0:12:31] round 7 running  top: ./dir1 ./dir2 ./sw
+//! [1:07:40] round 7 -> FAIL after 0:55:09: mtree: sw: No such file or directory
+//! [1:07:40] cached FAIL  top: ./dir1 ./dir2 ./sw
+//! ```
+//!
+//! The result is printed to stdout at the end:
+//!
+//! ```text
+//! ==== result ====
+//! kept in every round: ./sw
+//! needed together with the kept entries:
+//!   ./dir1/sub/file1
+//!   ./dir2/file2
+//! failure: mtree: sw: No such file or directory
+//! exclude file reproducing it: bisect_work/minimal.exclude
+//! rounds: 26 run, 16 answered from earlier results, 5:42:10 elapsed
+//! ```
+//!
+//! Every path in the list is needed as far as the search could tell: with any one of
+//! them excluded, the failure went away. A listed *directory* means that mtree fails
+//! even when that directory is empty (or is a mount point, or cannot be listed). The
+//! final selection is run once more as a check; if it does not fail the second time,
+//! a warning says the failure may be flaky.
+//!
+//! # Using the result
+//!
+//! `bisect_work/minimal.exclude` is a complete exclude file that excludes everything
+//! except the kept entries and the paths in the result. Running mtree with it
+//! reproduces the failure after walking only that small part of the tree, which
+//! makes it a fast way to experiment, to look at the problem with `fs_usage`, or to
+//! report it:
+//!
+//! ```zsh
+//! sudo mtree -c -x -X bisect_work/minimal.exclude -p /System/Volumes/Data/ > /dev/null
+//! ```
+//!
+//! # Resuming and finding a second culprit
+//!
+//! Every finished round is appended to `results.tsv` in the work directory, and the
+//! search is deterministic. If the program is interrupted, run exactly the same
+//! command again: finished rounds are answered from `results.tsv` without running
+//! mtree, and the search carries on where it stopped (a round that was interrupted
+//! is simply run again). The scan is not repeated either; delete `scan.done` to make
+//! it run again. Results are matched on the tree root, the command line, `-m`, and
+//! the exact list of paths excluded, so changing any of those makes earlier results
+//! unusable and rounds are run afresh. Changing `-X` after the first run has no
+//! effect, because the working copy is not refreshed.
+//!
+//! To look for a *second* trigger, append the first culprit to
+//! `bisect_work/base-exclude.txt` and run the same command again with the same `-w`.
+//! If nothing else triggers the failure, it stops with "the baseline run … does not
+//! fail, so there is nothing to bisect". That reads like an error but is the good
+//! outcome.
+//!
+//! | File in the work directory | Contents |
+//! | --- | --- |
+//! | `base-exclude.txt` | working copy of your exclude file, extended by the scan |
+//! | `scan.done` | marker that the scan completed |
+//! | `scan-report.txt` | every error the scan met (including `ENOENT`), and the firmlinks found |
+//! | `results.tsv` | one line per round: key, `FAIL` or `pass`, seconds, first line of stderr |
+//! | `round-NNNN.exclude` | the exclude file that round used |
+//! | `round-NNNN.stderr` | everything the command wrote to stderr in that round |
+//! | `minimal.exclude` | exclude file that reproduces the failure with the fewest paths |
+//!
+//! # Notes
+//!
+//! - You do not need to run `mtree-exclude-disallowed-files` first, because the scan
+//!   is the same, but it records the paths it finds only in `base-exclude.txt`. Run
+//!   `mtree-exclude-disallowed-files` too if you want them in your own exclude file.
+//! - The first rounds, which walk large parts of the tree, are the slowest. Expect on
+//!   the order of a dozen rounds or more, and more again when the search has to go
+//!   down into directories.
+//! - The search needs the failure to be repeatable. A failure that comes and goes, or
+//!   a volume that changes a lot while the search runs, can lead it to the wrong
+//!   place. Pick a quiet moment.
+//! - If the baseline run does not fail, the program stops with an error and nothing
+//!   is bisected. Look at `round-*.stderr` in the work directory to see what the run
+//!   printed, and make sure the command after `--` is the one that fails for you.
+//! - Directories that are mount points are not descended into, as with `mtree -x`.
+//! - Only one round runs at a time.
+//!
+//! # Exit status
+//!
+//! 0 when the search finishes, 1 on an error (including a baseline that does not
+//! fail), and 2 for bad arguments.
 
 // NOTE: `duckdb_mtree` is the library crate name; change it if yours differs.
 use duckdb_mtree::disallowed::{
@@ -187,7 +338,7 @@ struct Bisector {
     cfg: Config,
     root_dev: u64,
     base: ExcludeFile,
-    /// levels[0] is the root; later levels are directories that were expanded
+    /// `levels[0]` is the root; later levels are directories that were expanded
     /// during refinement. Earlier levels never change once a later one exists.
     levels: Vec<Level>,
     keep_idx: Vec<usize>,
