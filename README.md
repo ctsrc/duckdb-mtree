@@ -32,6 +32,11 @@ errors. Run everything from the repository root, as an ordinary user, and use
 `sudo` only where a step says so. Build first and run the binary
 (`sudo target/release/...`), never `sudo cargo run`.
 
+Every step saves its output in `fresh-mac-results/`, so you can close the
+Terminal window between steps. If you do, open a new one in the repository root
+and set `KW` again (step 0.6). The commands print their exit status where it
+matters, because the status of a pipe into `tee` is `tee`'s.
+
 ### 0. Prepare the machine (one time)
 
 1. **Command Line Tools.** Run `xcode-select --install`, click through the dialog
@@ -80,17 +85,32 @@ errors. Run everything from the repository root, as an ordinary user, and use
    git clone https://github.com/ctsrc/duckdb-mtree.git && cd duckdb-mtree && git log -1 --oneline
    ```
 
-6. **A variable used below**: the keywords every report needs.
+6. **A variable used below**: the keywords every report needs. It lives only in
+   the current Terminal window.
 
    ```zsh
    KW=cksum,gname,md5digest,sha1digest,ripemd160digest,btime,atime,ctime,ptime,inode,xattrsdigest,acldigest,type
    ```
 
+7. **Record the machine**, so the results can be read in context (when the
+   system was set up, how much memory it has, which versions were used):
+
+   ```zsh
+   mkdir -p fresh-mac-results
+   {
+     sw_vers; uname -m
+     sysctl -n hw.model hw.memsize machdep.cpu.brand_string
+     df -h /System/Volumes/Data
+     stat -f 'setup finished: %SB' /var/db/.AppleSetupDone
+     git log -1 --oneline; git status --short
+     cargo --version; rustc --version; duckdb --version
+   } 2>&1 | tee fresh-mac-results/00-machine.txt
+   ```
+
 ### 1. Build and unit tests (no sudo)
 
 ```zsh
-cargo build --release
-cargo test --release
+{ cargo build --release && cargo test --release; echo "exit status: $?"; } 2>&1 | tee fresh-mac-results/01-build-and-test.txt
 ```
 
 The first build compiles DuckDB and takes a long time on an older Mac.
@@ -102,17 +122,21 @@ The first build compiles DuckDB and takes a long time on an older Mac.
 ### 2. Sample data: import and export (no sudo)
 
 ```zsh
-target/release/duckdb-mtree import testdata/mtree_out/a.txt /tmp/a.duckdb
-target/release/duckdb-mtree export /tmp/a.duckdb | diff - testdata/mtree_out/a.txt && echo IDENTICAL
+{
+  rm -f /tmp/a.duckdb
+  target/release/duckdb-mtree import testdata/mtree_out/a.txt /tmp/a.duckdb
+  target/release/duckdb-mtree export /tmp/a.duckdb | diff - testdata/mtree_out/a.txt && echo IDENTICAL
+} 2>&1 | tee fresh-mac-results/02-sample-roundtrip.txt
 ```
 
-**Pass:** `loaded 17 entries, 21 non-entry lines`, then `IDENTICAL`. An import
-refuses to reuse an existing database; delete `/tmp/a.duckdb` to rerun.
+**Pass:** `loaded 17 entries, 21 non-entry lines`, then `IDENTICAL`. (An import
+refuses to reuse an existing database, which is why the block removes it
+first.)
 
 ### 3. Escape handling and exclude lines (no sudo, seconds)
 
 ```zsh
-scripts/probe-escapes.sh
+scripts/probe-escapes.sh 2>&1 | tee fresh-mac-results/03-probe-escapes.txt
 ```
 
 **Pass:** every line is `ok`, and it ends with 0 failures. It covers names with
@@ -123,8 +147,10 @@ away from unreadable files.
 ### 4. The premise on this machine
 
 ```zsh
-python3 -c 'import os; os.chdir("/System/Volumes/Data/Applications"); os.chdir(".."); print(os.getcwd())'
-cat /usr/share/firmlinks
+{
+  python3 -c 'import os; os.chdir("/System/Volumes/Data/Applications"); os.chdir(".."); print(os.getcwd())'
+  cat /usr/share/firmlinks
+} 2>&1 | tee fresh-mac-results/04-premise.txt
 ```
 
 **Expect:** the first prints `/`. That is the firmlink behaviour everything is
@@ -134,7 +160,7 @@ firmlinks (18 on Catalina).
 ### 5. The system volume (sudo, about 40 minutes on the development Mac)
 
 ```zsh
-scripts/probe-system-volume.sh 2>&1 | tee probe-output.txt
+scripts/probe-system-volume.sh 2>&1 | tee fresh-mac-results/05-probe-system-volume.txt
 ```
 
 It asks for the password once, at the start, and keeps sudo unlocked.
@@ -148,7 +174,7 @@ step 9 uses.
 
 ```zsh
 cp mtree_excl_macOS_Catalina_Macintosh_HD_Data.txt my_excl_Data.txt
-sudo target/release/mtree-segments --plan-only -p /System/Volumes/Data/ -X my_excl_Data.txt -w segments_work -- mtree -c -x -K $KW
+{ sudo target/release/mtree-segments --plan-only -p /System/Volumes/Data/ -X my_excl_Data.txt -w segments_work -- mtree -c -x -K $KW; echo "exit status: $?"; } 2>&1 | tee fresh-mac-results/06a-segments-plan.txt
 ```
 
 **Pass:** it says `the firmlinks found match /usr/share/firmlinks` and lists
@@ -157,11 +183,11 @@ the segments, `main` plus one per firmlink.
 Then the same command without `--plan-only`; it reuses the scan:
 
 ```zsh
-sudo target/release/mtree-segments -p /System/Volumes/Data/ -X my_excl_Data.txt -w segments_work -- mtree -c -x -K $KW 2>&1 | tee segments-output.txt
+{ sudo target/release/mtree-segments -p /System/Volumes/Data/ -X my_excl_Data.txt -w segments_work -- mtree -c -x -K $KW; echo "exit status: $?"; } 2>&1 | tee fresh-mac-results/06b-segments.txt
 ```
 
-**Pass:** exit status 0, every segment `ok` under `verifying:`, and a last
-line `main report: OK, no firmlink in it`. A fresh install has much less data
+**Pass:** `exit status: 0`, every segment `ok` under `verifying:`, and the line
+`main report: OK, no firmlink in it`. A fresh install has much less data
 than the development Mac, where the scan took 20 minutes and mtree 40.
 
 **Then give the work directory back to yourself.** `sudo` made it, so it is
@@ -179,7 +205,7 @@ own copy:
 
 ```zsh
 cp mtree_excl_macOS_Catalina_Macintosh_HD_Data.txt my_excl_scan.txt
-sudo target/release/mtree-exclude-disallowed-files -X my_excl_scan.txt -p /System/Volumes/Data/; echo "exit $?"
+{ sudo target/release/mtree-exclude-disallowed-files -X my_excl_scan.txt -p /System/Volumes/Data/; echo "exit status: $?"; } 2>&1 | tee fresh-mac-results/07a-exclude-disallowed.txt
 ```
 
 **Pass:** exit 0, a final `done: …` line, and the firmlinks it found reported as
@@ -190,8 +216,11 @@ machine avoids on purpose; its search logic is covered by the Linux tests. On th
 Mac, smoke-test the one thing it can do on a healthy tree:
 
 ```zsh
-mkdir -p /tmp/bt/a /tmp/bt/b && touch /tmp/bt/a/x /tmp/bt/b/y /tmp/bt-excl.txt
-target/release/mtree-bisect -p /tmp/bt -X /tmp/bt-excl.txt -w /tmp/bt-work -- mtree -c -x -K type; echo "exit $?"
+{
+  rm -rf /tmp/bt /tmp/bt-work /tmp/bt-excl.txt
+  mkdir -p /tmp/bt/a /tmp/bt/b && touch /tmp/bt/a/x /tmp/bt/b/y /tmp/bt-excl.txt
+  target/release/mtree-bisect -p /tmp/bt -X /tmp/bt-excl.txt -w /tmp/bt-work -- mtree -c -x -K type; echo "exit status: $?"
+} 2>&1 | tee fresh-mac-results/07b-bisect-smoke.txt
 ```
 
 **Pass:** exit 1 with a message that the baseline run does not fail, so there is
@@ -200,8 +229,11 @@ nothing to bisect. That is the correct result.
 ### 8. Importing the segments and the combined view (no sudo)
 
 ```zsh
-sh segments_work/import.sh
-duckdb -init segments_work/combine.sql -c "SELECT segment, count(*) FROM mtree_all GROUP BY 1 ORDER BY 2 DESC;"
+{
+  sh segments_work/import.sh; echo "import.sh exit status: $?"
+  ls segments_work/db
+  duckdb -init segments_work/combine.sql -c "SELECT segment, count(*) FROM mtree_all GROUP BY 1 ORDER BY 2 DESC;"; echo "duckdb exit status: $?"
+} 2>&1 | tee fresh-mac-results/08-import-and-combine.txt
 ```
 
 **Pass:** one database per segment appears in `segments_work/db/`, and the query
@@ -215,7 +247,7 @@ was skipped.
 ### 9. Everything at once, with memory (no sudo, about 15 minutes)
 
 ```zsh
-scripts/verify-head.sh 2>&1 | tee verify-head-output.txt
+scripts/verify-head.sh 2>&1 | tee fresh-mac-results/09-verify-head.txt
 ```
 
 It uses `segments_work` from step 6 and `probe-system-volume/system.txt` from
@@ -228,34 +260,57 @@ step 5 by default.
 - E1 says `N of N identical`.
 - L1 to L3 are `ok`.
 - Peak memory shows numbers, not `n/a`. If it shows `n/a`, the script prints what
-  `time` said instead; send that.
-
-This step closes the last Mac item in `REMAINING_WORK.md`: peak memory for
-`import` and `check`, and the real `import.sh` and `export` on the segment
-databases.
+  `time` said instead.
 
 ### 10. Optional negative control: does `check` catch a wrong report?
 
 ```zsh
-sudo mtree -c -x -X my_excl_Data.txt -K gname,btime,atime,ctime,ptime,inode,type -p /System/Volumes/Data/ > /tmp/data_plain.txt
-target/release/duckdb-mtree check /tmp/data_plain.txt; echo "exit $?"
+cp my_excl_Data.txt my_excl_plain.txt
+[ -e /System/Volumes/Data/sw ] && echo ./sw >> my_excl_plain.txt
+{
+  ls -d /System/Volumes/Data/sw
+  sudo mtree -c -x -X my_excl_plain.txt -K gname,btime,atime,ctime,ptime,inode,type -p /System/Volumes/Data/ > /tmp/data_plain.txt; echo "mtree exit status: $?"
+  target/release/duckdb-mtree check /tmp/data_plain.txt; echo "check exit status: $?"
+} 2>&1 | tee fresh-mac-results/10-negative-control.txt
 ```
 
-This is the plain, unsafe way of making the report. **Expect** `WRONG` and exit
-3, because mtree walks through the firmlinks and picks up entries from the
-system volume. That is known from the development Mac but not yet seen on a
-fresh install. If it says `OK`, or mtree stops with an error such as
-`sw: No such file or directory`, report it. The `sw` error is the old symptom
-and is expected only where a `/sw` directory exists.
+This is the plain, unsafe way of making the report. **Expect** `WRONG` and
+`check exit status: 3`, because mtree walks through the firmlinks and picks up
+entries from the system volume. This was seen on the development Mac, but not
+yet on a freshly installed machine. If it says `OK`, that is worth reporting.
+
+The first line of the output is `ls` saying whether `/sw` exists. A top-level `sw`
+directory (Fink's) makes a plain mtree run stop with
+`mtree: sw: No such file or directory`, the old symptom, because it cannot find
+`sw` after leaving a firmlink. The block therefore excludes `./sw` when it
+exists, so that mtree can finish and the report can be checked. If `sw` exists
+and the error still appears, report it.
+
+### 11. Optional: install the published crate (no sudo, a long build)
+
+`cargo install` builds in a temporary directory, where the repository's
+`.cargo/config.toml` (which sets `CXXFLAGS=-std=c++17`) is not read. This tests
+whether the published crate builds on the Mac without it. It installs the
+published version, which may be older than the checkout.
+
+```zsh
+{ (cd /tmp && cargo install duckdb-mtree); echo "exit status: $?"; cargo install --list | grep duckdb-mtree; } 2>&1 | tee fresh-mac-results/11-cargo-install.txt
+```
+
+**Pass:** `exit status: 0`. If it fails, the error text in the file says why.
 
 ### What to send back
 
-- The terminal output of steps 5, 6 and 9 (the `tee` files above).
-- `tar -cf results.tar verify-head`. The big database and export in that
-  directory are deleted when everything passes, so the archive stays small. If a
-  step failed they are kept and the archive will be large; send only the
-  `*.log` and `*.time` files then.
+- `tar -cf fresh-mac-results.tar fresh-mac-results`: the output of every step.
+- `tar -cf verify-head.tar verify-head`, only if a line in step 9 said `FAIL` or
+  showed `n/a` for peak memory. The big database and export in that directory
+  are deleted when everything passes; if a step failed they are kept and the
+  archive will be large, so send only the `*.log` and `*.time` files and the
+  hidden `.probe-*.time` files then.
 - Anything that did not match "Pass" above.
+
+Do not send `probe-system-volume/`, `segments_work/` or any report or database:
+they are large, and the reports list every file on the machine.
 
 ### What the tests and scripts cover
 
@@ -437,6 +492,23 @@ duckdb-mtree export db.duckdb | duckdb-mtree check -      # check a database
 The verdict is `OK`, `POSSIBLY AFFECTED`, `WRONG` or `Not checked`; the exit
 status is 0, 3, 3 and 4. `OK` is not proof. See the rustdoc of `duckdb-mtree` for
 what is examined.
+
+### Memory
+
+`import`, `export` and `check` read the whole report into memory. Measured on
+one report, the 227 MiB report of the system volume (489,469 entries), on
+macOS 10.15.8:
+
+| Command | Time | Peak memory |
+|---|---|---|
+| `import` | 19 s | 1301 MiB (5.7 times the report) |
+| `export` | 13 s | 880 MiB (3.9 times the report) |
+| `check` | 9 s | 634 MiB (2.8 times the report) |
+
+Plan for about six times the size of the report when you import. Reports made by
+`mtree-segments` are small: the largest segment report of the data volume in the same
+test was 65 MiB (`Users`), and importing all 18 segment reports took 13 s with a
+peak of 389 MiB.
 
 ### Reference documentation
 

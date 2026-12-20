@@ -1,6 +1,7 @@
 /target
 /my_excl_Data.txt
 /my_excl_scan.txt
+/my_excl_plain.txt
 /probe-output.txt
 /segments-output.txt
 /verify-head-output.txt
@@ -8,5 +9,6 @@
 /probe-system-volume
 /segments_work
 /verify-head
+/fresh-mac-results
 /mtree_staged.parquet
 .DS_Store
