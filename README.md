@@ -4,8 +4,7 @@
 
 Load an mtree(8) report losslessly into a DuckDB database, and write it back out.
 
-Developed and tested on macOS Catalina 10.15.8 with Apple's `mtree`. Other macOS
-versions and other mtree implementations have not been tried.
+Developed and tested on macOS Catalina 10.15.8.
 
 End user? Read the [User's Guide](#users-guide).
 
