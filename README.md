@@ -21,7 +21,7 @@ End user? Read the [User's Guide](#users-guide).
 | `mtree-exclude-disallowed-files` | find paths mtree cannot read and add them to an exclude file |
 | `mtree-bisect` | find which paths make mtree fail (diagnostic) |
 
-## Testing on a freshly installed macOS Catalina
+## Testing on freshly installed macOS Catalina
 
 Follow this to test and verify everything on a machine where the tools and
 scripts have not been run before.
