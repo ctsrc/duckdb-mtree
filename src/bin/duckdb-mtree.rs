@@ -16,7 +16,8 @@
 //!
 //! The report is parsed, staged through a Parquet file and loaded into two tables.
 //! The Parquet file is `mtree_staged.parquet` in the current directory unless you
-//! name another. When it is done the program prints
+//! name another. It is left in place after the import; delete it if you do not
+//! need it. When it is done the program prints
 //! `loaded N entries, M non-entry lines`.
 //!
 //! An import never touches a database that already has the table `mtree_entries`;

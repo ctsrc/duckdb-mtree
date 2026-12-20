@@ -155,7 +155,8 @@ away from unreadable files.
 
 **Expect:** the first prints `/`. That is the firmlink behaviour everything is
 built around; if it prints anything else, stop. The second lists the
-firmlinks (18 on Catalina).
+firmlinks: 18 on Catalina. One of them, `/AppleInternal`, does not exist on this
+Mac, so the programs find 17.
 
 ### 5. The system volume (sudo, about 40 minutes on the development Mac)
 
@@ -236,7 +237,8 @@ nothing to bisect. That is the correct result.
 } 2>&1 | tee fresh-mac-results/08-import-and-combine.txt
 ```
 
-**Pass:** one database per segment appears in `segments_work/db/`, and the query
+**Pass:** one database per segment appears in `segments_work/db/` (each with a
+`_staged.parquet` file beside it, which `import` leaves behind), and the query
 lists every segment with a count. If `-c` together with `-init` misbehaves in
 your client version, run `duckdb -init segments_work/combine.sql` and type the
 query at the prompt.
@@ -368,7 +370,9 @@ duckdb-mtree check [--firmlinks <file>] [--assume-data] <report|->
 ```
 
 `import` may be left out. An import refuses to touch a database that already has
-`mtree_entries`; delete the file or pick a new name.
+`mtree_entries`; delete the file or pick a new name. The staging Parquet file
+(`mtree_staged.parquet` in the current directory by default) is left in place;
+delete it if you do not need it.
 
 ### The database
 
@@ -496,8 +500,8 @@ what is examined.
 ### Memory
 
 `import`, `export` and `check` read the whole report into memory. Measured on
-one report, the 227 MiB report of the system volume (489,469 entries), on
-macOS 10.15.8:
+one report, the 227 MiB report of the system volume (489,469 entries), on a
+MacBook Pro (MacBookPro9,2, Mid 2012) with 16 GiB of memory and macOS 10.15.8:
 
 | Command | Time | Peak memory |
 |---|---|---|

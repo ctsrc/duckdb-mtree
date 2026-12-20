@@ -165,7 +165,9 @@
 //! existing database of the same name is replaced. Run it as the user who will use
 //! the databases: if you ran `mtree-segments` with `sudo`, the work directory is
 //! owned by root, so give it back first with
-//! `sudo chown -R "$(id -u):$(id -g)" segments_work`.
+//! `sudo chown -R "$(id -u):$(id -g)" segments_work`. Each import leaves its
+//! staging file, `<segment>_staged.parquet`, next to the database in
+//! `segments_work/db/`; delete them if you do not need them.
 //!
 //! ```zsh
 //! sh segments_work/import.sh

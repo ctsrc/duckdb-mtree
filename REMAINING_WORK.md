@@ -7,8 +7,8 @@ Anything not listed under "Verified" has not been run on a Mac.
 
 The goal is a lossless mtree → DuckDB → mtree roundtrip, plus correct reports of
 a Catalina machine. The functionality is complete and has been verified on the
-Mac. What is left is the saved output of some steps of the test procedure, and
-one open question about `cargo install`.
+Mac. What is left is one open question about `cargo install`, a small decision
+about staging files, and an optional run on a freshly installed machine.
 
 **Verified on the Mac**
 - Correct report of the system volume (489,469 entries, `check` OK). `-x` alone
@@ -47,6 +47,33 @@ one open question about `cargo install`.
     times), and the exported text is byte-identical to the report. The earlier
     run of 2026-12-19 gave the same results without memory figures.
 
+- The steps of "Testing on freshly installed macOS Catalina" that were rerun with
+  saved output (received 2026-12-21), all on the development Mac, a MacBook Pro
+  (MacBookPro9,2, i5-3210M, 16 GiB, macOS 10.15.8 build 19H2036, set up on
+  2026-12-02; rustc 1.100.1, DuckDB client v1.5.6):
+  - step 2: `import` of `a.txt` prints `loaded 17 entries, 21 non-entry lines`
+    and the export is identical;
+  - step 3: `scripts/probe-escapes.sh`, all passed;
+  - step 4: `..` from `/System/Volumes/Data/Applications` leads to `/`. The
+    firmlinks list has 18 entries, and 17 are found because `/AppleInternal` does
+    not exist here;
+  - step 7a: `mtree-exclude-disallowed-files` over the data volume: 214,228 files
+    read, 28,430 dirs, 0 newly excluded, 17 firmlinks, "matches
+    /usr/share/firmlinks", exit status 0;
+  - step 7b: `mtree-bisect` on a healthy tree stops with "the baseline run … does
+    not fail, so there is nothing to bisect", exit status 1;
+  - step 8: `import.sh` exits 0, and `duckdb -init segments_work/combine.sql -c
+    "SELECT …"` lists all 18 segments from the view `mtree_all` (253,361 entries
+    in all);
+  - step 10, the negative control: `/System/Volumes/Data/sw` exists on this Mac,
+    so `./sw` was excluded and the plain mtree run finished (exit status 0).
+    `check` says `WRONG`, exit status 3: 743,301 entries, 17 firmlinks, 614
+    entries where the volume holds only firmlinks, 489,353 entries (65.8 %) that
+    come from the system volume. The 614 and the 489,353 are the same as in the
+    first such report seen on this Mac;
+  - the `time -l` output on macOS 10.15.8 has the form that `verify-head.sh`
+    reads (`maximum resident set size` in bytes).
+
 **Verified on Linux (2026-12-19)**
 - `cargo test --release` passes in full, 69 tests, including the two real-data
   roundtrips `roundtrip_data_main_segment` and `roundtrip_data_segment_root`. It
@@ -65,27 +92,27 @@ one open question about `cargo install`.
 
 ## Left to do
 
-### 1. Outputs of the test procedure that were not saved
-The 2026-12-20 run saved the output of steps 5, 6 and 9 of "Testing on freshly
-installed macOS Catalina" in the README. For the others there is none, because the
-Terminal window was closed. The procedure now saves every step in
-`fresh-mac-results/`. Rerun steps 0.7, 2, 3, 4, 7, 8 and 10 and send that directory
-(step 0.7 records the hardware and the versions used). Then record the results
-above and delete this item.
+### 1. `cargo install duckdb-mtree` without `CXXFLAGS`
+`.cargo/config.toml` sets `CXXFLAGS=-std=c++17`. Cargo reads it only when it builds
+inside the repository, not for `cargo install duckdb-mtree`. Step 11 of the
+procedure tests this, and its output (`11-cargo-install.txt`) was not among the
+files received. If the install fails on the Mac without it, document
+`CXXFLAGS=-std=c++17 cargo install duckdb-mtree`; if it works, drop this item.
 
-### 2. A run on a freshly installed machine (optional)
+### 2. Staging files are left behind
+`import` writes a Parquet staging file and never removes it: `mtree_staged.parquet`
+in the current directory, or `<segment>_staged.parquet` next to each database that
+`import.sh` makes. This is now documented. Decide whether `import` should remove
+the file it made after a successful load (suggested), possibly with an option to
+keep it. A test of `load` and the `import.sh` test would need a small change.
+
+### 3. A run on a freshly installed machine (optional)
 Everything above ran on the development Mac, where the tools have been used
 before. Step 0 of the procedure (Command Line Tools, rustup, the `duckdb` client
 in `~/bin`, Full Disk Access) and the claim that the rest works from a clean
-checkout have not been tried on a clean machine. Step 10, the negative control
-for `check`, has also only been seen on this Mac. A run on a freshly installed
-Catalina, following the README from the top, would cover these.
-
-### 3. `cargo install duckdb-mtree` without `CXXFLAGS`
-`.cargo/config.toml` sets `CXXFLAGS=-std=c++17`. Cargo reads it only when it builds
-inside the repository, not for `cargo install duckdb-mtree`. Step 11 of the
-procedure tests this. If the install fails on the Mac without it, document
-`CXXFLAGS=-std=c++17 cargo install duckdb-mtree`; if it works, drop this item.
+checkout have not been tried on a clean machine, and neither has step 10 there. A
+run on a freshly installed Catalina, following the README from the top, would
+cover these.
 
 ## Decided
 - **Memory:** `import`, `export` and `check` read the whole report into memory;
