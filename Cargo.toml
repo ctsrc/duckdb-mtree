@@ -7,7 +7,7 @@ readme = "README.md"
 keywords = ["mtree", "duckdb", "macos", "apfs", "filesystem"]
 categories = ["command-line-utilities", "filesystem", "database"]
 exclude = [".github", "REMAINING_WORK.md"]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 default-run = "duckdb-mtree"
 
